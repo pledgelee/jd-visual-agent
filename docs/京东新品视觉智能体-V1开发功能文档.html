@@ -2000,6 +2000,26 @@ tr:last-child td{border-bottom:0}
 <td><code>id</code> 为主键，<code>job_id</code> 可空且引用 <code>generation_jobs.id</code>，<code>object_key</code> 唯一</td>
 <td>记录 MIME、字节数、JSONB 元数据和创建时间。对象内容保存在 MinIO。</td>
 </tr>
+<tr>
+<td><code>account_instance</code>、<code>stores</code>、<code>users</code></td>
+<td>单店初始化锁、负责人唯一约束和延迟外键、店内登录名唯一</td>
+<td>初始化前已分配审计范围。账号写请求在同一事务中核验会话、提交业务变更并追加审计。</td>
+</tr>
+<tr>
+<td><code>sessions</code>、<code>invitations</code>、<code>password_reset_tokens</code>、<code>login_attempts</code></td>
+<td>会话与一次性码只保存摘要</td>
+<td>记录有效期、使用及撤销时间。登录失败计数按规范化登录名摘要共享。</td>
+</tr>
+<tr>
+<td><code>account_assignments</code>、<code>owner_transfer_requests</code></td>
+<td>未完成指派需要活跃成员，每店仅一条待确认移交</td>
+<td><a href="#t-25">T-25</a> 接入时在业务事务内同步登记与关闭指派。负责人移交同时交换角色、转交未完成指派并撤销双方会话。</td>
+</tr>
+<tr>
+<td><code>owner_recoveries</code></td>
+<td>以请求编号关联审计</td>
+<td>记录受控主机恢复操作的运维标识、数据库角色和原因。</td>
+</tr>
 </tbody>
 </table></div>
 <p>Web 和独立 Worker 入口当前调用 <code>Store.initialize()</code> 建表。历史 <code>project_id</code> 需要按<a href="#migrations">迁移顺序</a>另行绑定到正式项目。</p>
@@ -2439,6 +2459,101 @@ tr:last-child td{border-bottom:0}
 </tbody>
 </table></div>
 <p>假设项目已用 2 轮，负责人批准再改 1 轮、仅限雾灰场景图、最多调用 1 次出 1 张。批准后可用 1 轮。提交成功后写入第 3 轮并耗尽额度。刷新重放同一请求返回第 3 轮记录。若改为两张，校验失败且不扣轮次。</p>
+
+<h3 id="account-lifecycle">账号生命周期（T-02）</h3>
+<p>首次访问先调用 <code>GET /api/setup</code>，浏览器会收到短期 HttpOnly Cookie 和 <code>csrf_token</code>。所有账号写请求携带同源 <code>Origin</code>、<code>X-JD-Session</code>（值为 <code>csrf_token</code>）和 JSON 正文。登录成功后使用返回的新令牌。退出或会话失效后重新获取。服务器按 <code>jd_session</code> Cookie 的摘要查询 PostgreSQL，最长 7 天，12 小时无操作失效。Cookie 使用 SameSite=Strict，在 HTTPS 下设置 Secure。</p>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th scope="col">方法与路径</th>
+<th scope="col">请求正文</th>
+<th scope="col">成功响应</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET /api/setup</code></td>
+<td>无</td>
+<td><code>{initialized,csrf_token}</code></td>
+</tr>
+<tr>
+<td><code>POST /api/setup</code></td>
+<td><code>{setup_code,store_name,username,display_name,password}</code></td>
+<td><code>{ok:true}</code></td>
+</tr>
+<tr>
+<td><code>POST /api/auth/login</code></td>
+<td><code>{username,password}</code></td>
+<td><code>{user,store,pending_transfer,csrf_token}</code></td>
+</tr>
+<tr>
+<td><code>GET /api/auth/session</code></td>
+<td>无</td>
+<td><code>{user,store,pending_transfer,csrf_token}</code></td>
+</tr>
+<tr>
+<td><code>POST /api/invitations/accept</code></td>
+<td><code>{token,password}</code></td>
+<td><code>{ok:true}</code></td>
+</tr>
+<tr>
+<td><code>POST /api/auth/reset-password</code></td>
+<td><code>{token,password}</code></td>
+<td><code>{ok:true}</code></td>
+</tr>
+<tr>
+<td><code>POST /api/auth/logout</code>、<code>POST /api/auth/change-password</code>、<code>POST /api/auth/reauthenticate</code></td>
+<td><code>{}</code>，改密 <code>{current_password,password}</code>，重认证 <code>{password}</code></td>
+<td><code>{ok:true}</code></td>
+</tr>
+<tr>
+<td><code>GET /api/auth/sessions</code>、<code>POST /api/auth/sessions/{session_id}/revoke</code></td>
+<td>撤销正文 <code>{}</code></td>
+<td><code>{sessions:[{id,current,created_at,last_seen_at,expires_at}]}</code> 或 <code>{ok:true}</code></td>
+</tr>
+<tr>
+<td><code>GET /api/members</code></td>
+<td>无</td>
+<td><code>{members:[user],pending_transfer}</code></td>
+</tr>
+<tr>
+<td><code>POST /api/members</code></td>
+<td><code>{username,display_name,token}</code></td>
+<td><code>{member:user}</code></td>
+</tr>
+<tr>
+<td><code>POST /api/members/{member_id}/invite</code>、<code>POST /api/members/{member_id}/reset-password</code></td>
+<td><code>{expected_version,token}</code></td>
+<td><code>{member:user}</code></td>
+</tr>
+<tr>
+<td><code>POST /api/members/{member_id}/revoke-invitation</code>、<code>POST /api/members/{member_id}/revoke-reset</code>、<code>POST /api/members/{member_id}/disable</code>、<code>POST /api/members/{member_id}/enable</code></td>
+<td><code>{expected_version}</code></td>
+<td><code>{member:user}</code></td>
+</tr>
+<tr>
+<td><code>GET /api/members/{member_id}/impact</code></td>
+<td>无</td>
+<td><code>{assignments:[{id,kind}]}</code></td>
+</tr>
+<tr>
+<td><code>POST /api/members/{member_id}/reassign</code></td>
+<td><code>{expected_version,target_id}</code></td>
+<td><code>{member:user}</code></td>
+</tr>
+<tr>
+<td><code>POST /api/owner-transfers</code></td>
+<td><code>{target_id,expected_version}</code></td>
+<td><code>{transfer:{id,owner_id,target_id}}</code></td>
+</tr>
+<tr>
+<td><code>POST /api/owner-transfers/{transfer_id}/accept</code>、<code>POST /api/owner-transfers/{transfer_id}/cancel</code></td>
+<td><code>{}</code></td>
+<td><code>{ok:true}</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>用户摘要含 <code>id</code>、<code>username</code>、<code>display_name</code>、<code>role</code>、<code>status</code>、<code>version</code>。密码长度为 8–128。登录名去除首尾空白，按 Unicode casefold 转换后在店内唯一。登录、改密和重认证共享失败计数，15 分钟内失败 5 次后返回 429。初始化码由部署时的 <code>JD_SETUP_CODE</code> 提供。负责人的浏览器用安全随机数生成 32 字节邀请码或重置码，以 64 位十六进制传入并线下交付，分别在 72 小时和 30 分钟后过期。服务端不回传密码或一次性凭证。改密、兑换重置码、停用和角色变更均撤销受影响的旧会话。未完成指派须先转交。停用、移交和审计导出要求最近 15 分钟内通过密码验证。</p>
 
 <h2 id="contracts">20.9 开发任务与关键接口对照</h2>
 <p>下表是第 12 节接口组的实现入口。路径以 <code>/api</code> 为前缀。写操作统一使用第 20.3 节的权限、幂等和版本检查。项目上下文中的 <code>{id}</code> 指路径中紧靠它的资源。</p>

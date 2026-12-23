@@ -79,6 +79,7 @@ def _no_csrf() -> bool:
 
 def create_events_router(
     database, *, current_access=_no_account, resolve_job_project=None, verify_export_csrf=_no_csrf,
+    authorize_export=None,
 ) -> APIRouter:
     """Mount under /api with server-side access dependencies.
 
@@ -138,12 +139,16 @@ def create_events_router(
     @router.post("/internal/event-exports")
     def event_export(
         request: Request, filters: ExportFilters,
-        access: Annotated[EventAccess, Depends(require_owner)],
+        access: Annotated[EventAccess | None, Depends(_no_account if authorize_export else require_owner)],
         csrf_valid: Annotated[bool, Depends(verify_export_csrf)],
     ):
-        if csrf_valid is not True:
-            raise HTTPException(403)
         with database() as connection:
+            if authorize_export:
+                access, refusal = authorize_export(connection, request, csrf_valid)
+                if refusal is not None:
+                    return refusal
+            elif csrf_valid is not True:
+                raise HTTPException(403)
             attachment = export_event_page(connection, access, request_id_for(request), filters.kind, filters)
             response = JSONResponse(jsonable_encoder(attachment), headers={
                 "Content-Disposition": 'attachment; filename="events.json"',

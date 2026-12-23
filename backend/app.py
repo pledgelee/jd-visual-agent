@@ -15,7 +15,7 @@ import psycopg2
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.concurrency import run_in_threadpool
 
-from backend.account_routes import create_accounts_router, csrf_token as session_csrf, valid_write
+from backend.account_routes import authorize_export, create_accounts_router, csrf_token as session_csrf, valid_write
 from backend.accounts import Accounts
 from backend.event_routes import create_events_router, request_id_for
 from backend.events import ErrorCode, EventContext, SystemComponent
@@ -326,7 +326,8 @@ def create_app() -> FastAPI:
         return FileResponse(ROOT / "frontend/generation.css")
 
     app.include_router(create_accounts_router(store.database))
-    app.include_router(create_events_router(store.database, current_access=current_access, verify_export_csrf=valid_write))
+    app.include_router(create_events_router(store.database, current_access=current_access,
+                                            verify_export_csrf=valid_write, authorize_export=authorize_export))
     return app
 
 

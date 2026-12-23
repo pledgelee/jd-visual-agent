@@ -10,6 +10,10 @@
 |---|---|---|
 | `generation_jobs` | `id` 为主键，`idempotency_key` 唯一，`(status, created_at)` 用于任务查询 | `project_id` 为文本，`request` 和 `usage` 为 JSONB。保留请求摘要、上游编号、错误、领取者、租约与创建和更新时间。 |
 | `generation_assets` | `id` 为主键，`job_id` 可空且引用 `generation_jobs.id`，`object_key` 唯一 | 记录 MIME、字节数、JSONB 元数据和创建时间。对象内容保存在 MinIO。 |
+| `account_instance`、`stores`、`users` | 单店初始化锁、负责人唯一约束和延迟外键、店内登录名唯一 | 初始化前已分配审计范围。账号写请求在同一事务中核验会话、提交业务变更并追加审计。 |
+| `sessions`、`invitations`、`password_reset_tokens`、`login_attempts` | 会话与一次性码只保存摘要 | 记录有效期、使用及撤销时间。登录失败计数按规范化登录名摘要共享。 |
+| `account_assignments`、`owner_transfer_requests` | 未完成指派需要活跃成员，每店仅一条待确认移交 | T-25 接入时在业务事务内同步登记与关闭指派。负责人移交同时交换角色、转交未完成指派并撤销双方会话。 |
+| `owner_recoveries` | 以请求编号关联审计 | 记录受控主机恢复操作的运维标识、数据库角色和原因。 |
 
 Web 和独立 Worker 入口当前调用 `Store.initialize()` 建表。历史 `project_id` 需要按[迁移顺序](#migrations)另行绑定到正式项目。
 

@@ -98,6 +98,20 @@ def failure(request, error):
     }, status_code=error.status)
 
 
+def authorize_export(connection, request, csrf_valid):
+    accounts = Accounts(connection, request_id_for(request), lock=True)
+    try:
+        accounts.require_session(request.cookies.get("jd_session"))
+        if not csrf_valid:
+            raise Refused(403, "csrf_invalid", "请在本站刷新页面后重试")
+        accounts.require_owner()
+        accounts.require_recent()
+    except Refused as error:
+        accounts.audit(AuditAction.EXPORT_DOWNLOAD_ISSUED, error)
+        return None, failure(request, error)
+    return accounts.access(), None
+
+
 def create_accounts_router(database):
     router = APIRouter(prefix="/api")
     setup_code = os.environ.get("JD_SETUP_CODE", "")

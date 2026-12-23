@@ -208,10 +208,10 @@ class Accounts(unittest.TestCase):
         moved = owner.post(f"/api/members/{first_id}/reassign",
                            json={"expected_version": 2, "target_id": second_id})
         self.assertEqual(moved.status_code, 200, moved.text)
+        self.assertEqual(self.query("SELECT user_id FROM account_assignments WHERE completed_at IS NULL"), [(second_id,)])
         disabled = owner.post(f"/api/members/{first_id}/disable", json={"expected_version": 3})
         self.assertEqual(disabled.status_code, 200, disabled.text)
         self.assertEqual(first_client.get("/api/auth/session").status_code, 401)
-        current_owner_id = owner.get("/api/auth/session").json()["user"]["id"]
         self.reauth(owner)
         requested = owner.post("/api/owner-transfers", json={"target_id": second_id, "expected_version": 2})
         self.assertEqual(requested.status_code, 200, requested.text)
@@ -321,6 +321,132 @@ class Accounts(unittest.TestCase):
         self.assertEqual(revoked.status_code, 200, revoked.text)
         refused = self.client().post("/api/auth/reset-password", json={"token": code, "password": "updated-password"})
         self.assertEqual(refused.status_code, 410)
+
+    def test_pending_transfer_protects_target_and_moves_open_owner_assignments(self):
+        owner = self.owner()
+        uid, code = self.invite(owner, "operator")
+        member = self.activate(code)
+        self.login(member, "operator", "member-password")
+        self.query("""INSERT INTO account_assignments(store_id,user_id,kind,target_id)
+            SELECT store_id,id,'approval',gen_random_uuid() FROM users WHERE role='owner'""")
+        payload = {"target_id": uid, "expected_version": 2}
+        transfer = owner.post("/api/owner-transfers", json=payload).json()["transfer"]
+        self.assertEqual(owner.get("/api/members").json()["pending_transfer"], transfer)
+        self.assertEqual(member.get("/api/auth/session").json()["pending_transfer"], transfer)
+        self.assertEqual(owner.post("/api/owner-transfers", json=payload).status_code, 409)
+        self.assertEqual(owner.post(f"/api/members/{uid}/disable", json={"expected_version": 2}).status_code, 409)
+        path = "/api/owner-transfers/" + transfer["id"]
+        self.assertEqual(owner.post(path + "/accept", json={}).status_code, 403)
+        self.assertEqual(member.post(path + "/cancel", json={}).status_code, 403)
+        self.assertEqual(owner.post(path + "/cancel", json={}).status_code, 200)
+        self.assertEqual(member.post(path + "/accept", json={}).status_code, 409)
+        transfer = owner.post("/api/owner-transfers", json=payload).json()["transfer"]
+        path = "/api/owner-transfers/" + transfer["id"] + "/accept"
+        self.assertEqual(member.post(path, json={}).status_code, 200)
+        self.assertEqual(self.query("SELECT user_id FROM account_assignments WHERE completed_at IS NULL"), [(uid,)])
+        self.assertEqual(member.get("/api/auth/session").status_code, 401)
+        self.assertEqual(owner.get("/api/auth/session").status_code, 401)
+        self.assertEqual(self.login(self.client(), "operator", "member-password").json()["user"]["role"], "owner")
+
+    def test_member_status_and_token_scope_are_guarded(self):
+        owner = self.owner()
+        uid, code = self.invite(owner, "operator")
+        base = f"/api/members/{uid}/"
+        self.assertEqual(owner.post(base + "enable", json={"expected_version": 1}).status_code, 409)
+        self.assertEqual(owner.post(base + "invite", json={"expected_version": 1, "token": code}).status_code, 409)
+        self.assertEqual(owner.post(base + "revoke-invitation", json={"expected_version": 2}).status_code, 409)
+        self.activate(code)
+        self.assertEqual(owner.post(base + "invite", json={
+            "expected_version": 2, "token": secrets.token_hex(32)}).status_code, 409)
+        reset = secrets.token_hex(32)
+        self.assertEqual(owner.post(base + "reset-password", json={"expected_version": 2, "token": reset}).status_code, 200)
+        self.assertEqual(owner.post(base + "disable", json={"expected_version": 2}).status_code, 200)
+        self.assertEqual(owner.post(base + "enable", json={"expected_version": 3}).status_code, 200)
+        self.assertEqual(self.client().post("/api/auth/reset-password",
+                         json={"token": reset, "password": "member-password"}).status_code, 410)
+
+    def test_host_owner_recovery_records_reason_and_revokes_access(self):
+        import subprocess
+        import sys
+
+        owner = self.owner()
+        result = subprocess.run([sys.executable, "-B", "-m", "ops.recover_owner", "--password-stdin",
+                                 "--operator", "qa-admin", "--reason", "forgotten_password"],
+                                input="recovered-password\nrecovered-password\n", text=True,
+                                capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 0)
+        self.assertNotIn("recovered-password", result.stdout + result.stderr)
+        self.assertEqual(owner.get("/api/auth/session").status_code, 401)
+        self.login(self.client(), "alice", "recovered-password")
+        self.assertEqual(self.query("""SELECT r.operator_name,r.reason,e.action FROM owner_recoveries r
+                          JOIN audit_events e ON e.request_id=r.request_id"""),
+                         [("qa-admin", "forgotten_password", "owner_recovered")])
+
+    def test_cannot_assign_new_work_to_disabled_account(self):
+        import psycopg2
+
+        owner = self.owner()
+        uid, code = self.invite(owner, "operator")
+        self.activate(code)
+        self.assertEqual(owner.post(f"/api/members/{uid}/disable", json={"expected_version": 2}).status_code, 200)
+        with self.assertRaises(psycopg2.errors.CheckViolation):
+            self.query("""INSERT INTO account_assignments(store_id,user_id,kind,target_id)
+                SELECT store_id,id,'todo',gen_random_uuid() FROM users WHERE id=%s""", uid)
+
+    def test_export_requires_recent_password_and_audits_denials(self):
+        owner = self.owner()
+        actor = owner.get("/api/auth/session").json()["user"]["id"]
+        self.query("UPDATE sessions SET verified_at=now()-interval '16 minutes'")
+        path = "/api/internal/event-exports"
+        self.assertEqual(owner.post(path, json={}, headers={"X-JD-Session": "invalid"}).status_code, 403)
+        self.assertEqual(owner.post(path, json={}).json()["code"], "reauthentication_required")
+        self.reauth(owner)
+        self.assertEqual(owner.post(path, json={}).status_code, 200)
+        self.assertEqual(self.query("""SELECT actor_id,result,error_code FROM audit_events
+            WHERE action='export_download_issued' ORDER BY id"""),
+            [(actor, "denied", "csrf_invalid"), (actor, "denied", "reauthentication_required"),
+             (actor, "succeeded", None)])
+
+    def test_only_one_concurrent_redemption_succeeds_and_sessions_expire(self):
+        owner = self.owner()
+        _, code = self.invite(owner, "race")
+        clients = [self.client(), self.client()]
+        payload = {"token": code, "password": PASSWORD}
+        with ThreadPoolExecutor(2) as workers:
+            responses = list(workers.map(lambda c: c.post("/api/invitations/accept", json=payload), clients))
+        self.assertEqual(sorted(r.status_code for r in responses), [200, 410])
+        self.login(clients[0], "race")
+        self.query("UPDATE sessions SET last_seen_at=now()-interval '13 hours'")
+        self.assertEqual(clients[0].get("/api/auth/session").status_code, 401)
+        self.login(clients[1], "race")
+        self.query("UPDATE sessions SET expires_at=now()-interval '1 second'")
+        self.assertEqual(clients[1].get("/api/auth/session").status_code, 401)
+
+    def test_rate_limit_cannot_be_bypassed_by_reauth_or_password_change(self):
+        owner = self.owner()
+        for _ in range(5):
+            result = owner.post("/api/auth/reauthenticate", json={"password": "incorrect"})
+            self.assertEqual(result.status_code, 401)
+        result = owner.post("/api/auth/change-password", json={
+            "current_password": PASSWORD, "password": "replacement-password"})
+        self.assertEqual(result.status_code, 429)
+        self.query("UPDATE login_attempts SET window_at=now()-interval '16 minutes'")
+        self.reauth(owner)
+
+    def test_host_recovery_invalidates_preexisting_login_limit(self):
+        import subprocess
+        import sys
+
+        owner = self.owner()
+        for _ in range(5):
+            self.assertEqual(owner.post("/api/auth/login", json={"username": "alice", "password": "wrong"}).status_code,
+                             401)
+        result = subprocess.run([sys.executable, "-B", "-m", "ops.recover_owner", "--password-stdin",
+                                 "--operator", "qa-admin", "--reason", "forgotten_password"],
+                                input="recovered-password\nrecovered-password\n", text=True,
+                                capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 0)
+        self.login(self.client(), "alice", "recovered-password")
 
     def test_only_one_concurrent_setup_creates_an_active_owner(self):
         clients = [self.client(), self.client()]

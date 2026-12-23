@@ -31,6 +31,7 @@ class AuditAction(StrEnum):
     MEMBER_ENABLED = "member_enabled"
     ASSIGNMENTS_TRANSFERRED = "assignments_transferred"
     OWNER_TRANSFER_CANCELLED = "owner_transfer_cancelled"
+    OWNER_RECOVERED = "owner_recovered"
     PROJECT_MEMBERSHIP_CHANGED = "project_membership_changed"
     PROJECT_UPDATED = "project_updated"
     APPROVAL_DECIDED = "approval_decided"
