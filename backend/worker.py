@@ -16,8 +16,9 @@ from backend.media import MEDIA_EXTENSIONS, inspect_output, output_bytes
 from backend.migrations import SchemaMismatch
 from backend.providers.base import GenerationRequest, ProviderError, ProviderResult, is_simulated_provider
 from backend.providers.registry import ProviderRegistry
+from backend.permissions import ServiceIdentity, reference_in_project
 from backend.settings import DATA_DIR, generation_storage, load_providers, runtime_data_dir, server_mode
-from backend.store import LeaseLost, Store
+from backend.store import AuthorizationDenied, LeaseLost, StorageUnavailable, Store
 
 
 logger = logging.getLogger("jdvisual.worker")
@@ -34,6 +35,7 @@ class Worker:
         self.data_dir = data_dir
         (data_dir / "responses").mkdir(parents=True, exist_ok=True, mode=0o700)
         self.id = str(uuid.uuid4())
+        self.service_identity = ServiceIdentity(uuid.UUID(self.id))
         self.stop = threading.Event()
 
     def response_path(self, job_id: str) -> Path:
@@ -85,6 +87,7 @@ class Worker:
             return False
         job_id = job["id"]
         result = None
+        reservation = None
         remote_id = job["remote_id"]
         finished = threading.Event()
         lease_thread = threading.Thread(target=self.renew_lease, args=(job_id, finished), daemon=True)
@@ -125,20 +128,45 @@ class Worker:
                         if result.status == "succeeded":
                             result = self.save_response(job_id, result, attempt_id)
                 else:
-                    if server_mode() and not is_simulated_provider(provider):
-                        raise ProviderError("当前服务尚未启用付费调用授权")
-                    reference = None
+                    project_id = job.get("project_id_uuid")
+                    requires_authorization = bool(job.get("authorization_id")) or (
+                        server_mode() and not is_simulated_provider(provider)
+                    )
+                    if requires_authorization and not project_id:
+                        raise ProviderError("当前付费调用缺少有效的项目授权")
+                    if requires_authorization and not job.get("authorization_id"):
+                        raise AuthorizationDenied("authorization_missing")
+                    asset = None
                     if payload.get("reference_asset_id"):
                         asset = self.store.asset(payload["reference_asset_id"])
+                        if project_id and (not asset or not reference_in_project(asset, project_id)):
+                            raise AuthorizationDenied("authorization_scope_mismatch")
                         if not asset:
                             raise ProviderError("参考图不存在")
-                        reference = (self.store.read_asset(asset), asset["mime"])
                     request = GenerationRequest(**{key: payload[key] for key in GenerationRequest.__dataclass_fields__})
                     self.store.prepare_job_submission(job_id, self.id)
+                    if requires_authorization:
+                        allowed, reason = self.store.consume_execution_authorization(job_id, self.id, prepared_job=job)
+                        if not allowed:
+                            raise AuthorizationDenied(reason)
+                        reservation = (job["authorization_id"], payload["count"])
+                    try:
+                        reference = (self.store.read_asset(asset), asset["mime"]) if asset else None
+                    except StorageUnavailable:
+                        if reservation:
+                            self.store.deny_job_submission(
+                                job_id, self.id, reservation=reservation, error="提交前无法读取参考素材",
+                                error_code=ErrorCode.STORAGE_UNAVAILABLE,
+                            )
+                            return True
+                        raise
                     dispatch_id = self.store.begin_job_dispatch(job_id, self.id)
                     submit = provider.submit
-                    with self.store.dispatch_handoff(job_id, self.id, dispatch_id) as verify:
+                    handoff_scope = {"prepared_job": job} if requires_authorization or project_id else {}
+                    with self.store.dispatch_handoff(job_id, self.id, dispatch_id, **handoff_scope) as verify:
                         verify()
+                        # From this point a provider request may have been made.
+                        reservation = None
                         result = submit(request, reference)
                     if result.remote_id is not None and (
                         not isinstance(result.remote_id, str) or not result.remote_id.strip()
@@ -171,6 +199,7 @@ class Worker:
                 self.store.save_asset(
                     asset_id, key, mime, content, job_id=job_id, worker_id=self.id,
                     storage_location=job.get("output_storage") or generation_storage(),
+                    project_id_uuid=job.get("project_id_uuid"),
                     metadata={**metadata, "provider_id": payload["provider_id"], "model": payload["model"], "operation": payload["operation"]},
                 )
             self.store.update_job(
@@ -182,6 +211,8 @@ class Worker:
                 job_id, "uncertain" if error.uncertain else "failed", worker_id=self.id, error=str(error),
                 error_code=ErrorCode.PROVIDER_FAILED,
             )
+        except AuthorizationDenied:
+            self.store.deny_job_submission(job_id, self.id, reservation=reservation)
         except LeaseLost:
             logger.warning("Generation job %s no longer belongs to this worker", job_id)
         except Exception:

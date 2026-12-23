@@ -10,10 +10,12 @@ import psycopg2
 from psycopg2.extras import Json, RealDictCursor
 
 from backend.events import (
-    ErrorCode, EventContext, JobPhase, JobStatus, SystemComponent, append_legacy_generation_event, append_system_error,
+    AuditAction, AuditOutcome, ErrorCode, EventContext, JobPhase, JobStatus, ObjectType, SystemComponent,
+    append_audit_event, append_legacy_generation_event, append_system_error,
 )
 
 from backend.migrations import SchemaMismatch, check_schema
+from backend.permissions import matches_execution_scope, reference_in_project
 from backend.settings import generation_storage
 
 
@@ -22,6 +24,10 @@ class StorageUnavailable(RuntimeError):
 
 
 class LeaseLost(RuntimeError):
+    pass
+
+
+class AuthorizationDenied(RuntimeError):
     pass
 
 
@@ -93,11 +99,13 @@ class Store:
         job_id = str(uuid.uuid4())
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute("""
-                INSERT INTO generation_jobs(id, project_id, status, request, idempotency_key, fingerprint,
+                INSERT INTO generation_jobs(id, project_id, project_id_uuid, authorization_id, requested_by,
+                                            status, request, idempotency_key, fingerprint,
                                             output_storage, event_request_id)
-                VALUES (%s, %s, 'queued', %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, 'queued', %s, %s, %s, %s, %s)
                 ON CONFLICT (idempotency_key) DO NOTHING RETURNING *
-            """, (job_id, payload["project_id"], Json(payload), idempotency_key, fingerprint,
+            """, (job_id, payload["project_id"], payload.get("project_id_uuid"), payload.get("authorization_id"),
+                  payload.get("requested_by"), Json(payload), idempotency_key, fingerprint,
                   generation_storage(), str(request_id or uuid.uuid4())))
             created = cursor.fetchone()
             if created:
@@ -109,9 +117,16 @@ class Store:
                 raise ValueError("相同请求编号对应了不同参数，请重新建立请求")
             return existing, False
 
-    def jobs(self, limit: int = 60) -> list[dict]:
+    def jobs(self, limit: int = 60, *, project_ids=None, include_legacy: bool = False) -> list[dict]:
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
-            cursor.execute("SELECT * FROM generation_jobs ORDER BY created_at DESC LIMIT %s", (limit,))
+            if project_ids is None:
+                cursor.execute("SELECT * FROM generation_jobs WHERE (%s OR project_id_uuid IS NOT NULL) ORDER BY created_at DESC LIMIT %s",
+                               (include_legacy, limit))
+            elif project_ids:
+                cursor.execute("SELECT * FROM generation_jobs WHERE project_id_uuid = ANY(%s::uuid[]) ORDER BY created_at DESC LIMIT %s",
+                               ([str(project_id) for project_id in project_ids], limit))
+            else:
+                return []
             return [dict(row) for row in cursor.fetchall()]
 
     def job(self, job_id: str) -> dict | None:
@@ -125,6 +140,339 @@ class Store:
             cursor.execute("SELECT * FROM generation_jobs WHERE idempotency_key=%s", (idempotency_key,))
             row = cursor.fetchone()
             return dict(row) if row else None
+
+    def execution_authorization(self, authorization_id: str, *, project_id=None, request: dict | None = None):
+        """Read a current authorization and validate its frozen request scope."""
+        with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute("""
+                SELECT * FROM execution_authorizations
+                WHERE id=%s AND (%s::uuid IS NULL OR project_id=%s::uuid)
+                  AND status='approved' AND approved_at <= clock_timestamp()
+                  AND expires_at > clock_timestamp() AND revoked_at IS NULL
+            """, (authorization_id, project_id, project_id))
+            row = cursor.fetchone()
+            if not row:
+                return None, "authorization_invalid"
+            if request is not None and not matches_execution_scope(row, project_id, request):
+                return None, "authorization_scope_mismatch"
+            if request is not None and (row["used_calls"] >= row["max_calls"]
+                                        or row["used_images"] + request["count"] > row["max_images"]):
+                return None, "authorization_exhausted"
+            return dict(row), None
+
+    def create_execution_authorization(self, *, store_id: str, project_id: str, approved_by: str,
+                                       values: dict, request_id: uuid.UUID | None = None) -> dict:
+        with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute("""
+                INSERT INTO execution_authorizations(
+                    store_id, project_id, provider_id, model, modality, operation, size, quality,
+                    scope, max_calls, max_images, expires_at, approved_by
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                RETURNING id, project_id, provider_id, model, modality, operation, size, quality,
+                          max_calls, max_images, used_calls, used_images, status, expires_at
+            """, (store_id, project_id, values["provider_id"], values["model"], values["modality"],
+                  values["operation"], values["size"], values["quality"], Json(values.get("scope") or {}),
+                  values["max_calls"], values["max_images"], values["expires_at"], approved_by))
+            authorization = dict(cursor.fetchone())
+            append_audit_event(
+                connection, EventContext(request_id or uuid.uuid4(), store_id=uuid.UUID(store_id),
+                                         project_id=uuid.UUID(project_id), actor_id=uuid.UUID(approved_by)),
+                AuditAction.BUDGET_RESERVED, object_type=ObjectType.BUDGET_AUTHORIZATION,
+                object_id=uuid.UUID(str(authorization["id"])),
+            )
+            return authorization
+
+    def project_authorizations(self, *, store_id: str, project_id: str) -> list[dict] | None:
+        with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute("""
+                SELECT a.id, p.id AS project_id, a.provider_id, a.model, a.modality, a.operation,
+                       a.size, a.quality, a.max_calls, a.max_images, a.used_calls, a.used_images,
+                       a.expires_at, a.status, a.scope
+                FROM projects p
+                LEFT JOIN execution_authorizations a ON a.store_id=p.store_id AND a.project_id=p.id
+                WHERE p.store_id=%s AND p.id=%s
+                ORDER BY a.approved_at DESC, a.id DESC
+            """, (store_id, project_id))
+            rows = cursor.fetchall()
+            return [dict(row) for row in rows if row["id"] is not None] if rows else None
+
+    def create_project(self, *, store_id: str, created_by: str, name: str,
+                       request_id: uuid.UUID | None = None) -> dict:
+        with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute("""
+                INSERT INTO projects(store_id, created_by, name)
+                VALUES (%s,%s,%s) RETURNING id, store_id, name, status, created_by, version, created_at
+            """, (store_id, created_by, name.strip()))
+            project = dict(cursor.fetchone())
+            cursor.execute("""
+                INSERT INTO project_members(store_id, project_id, user_id)
+                VALUES (%s,%s,%s)
+            """, (store_id, project["id"], created_by))
+            append_audit_event(
+                connection, EventContext(request_id or uuid.uuid4(), store_id=uuid.UUID(store_id),
+                                         project_id=uuid.UUID(str(project["id"])), actor_id=uuid.UUID(created_by)),
+                AuditAction.PROJECT_UPDATED, object_type=ObjectType.PROJECT,
+                object_id=uuid.UUID(str(project["id"])), object_version=project["version"],
+            )
+            return project
+
+    def projects(self, *, store_id: str, project_ids=None) -> list[dict]:
+        with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            if project_ids is None:
+                cursor.execute("""
+                    SELECT id, store_id, name, status, created_by, version, created_at, archived_at
+                    FROM projects WHERE store_id=%s AND status='active' ORDER BY created_at DESC
+                """, (store_id,))
+            elif project_ids:
+                cursor.execute("""
+                    SELECT id, store_id, name, status, created_by, version, created_at, archived_at
+                    FROM projects WHERE store_id=%s AND id=ANY(%s::uuid[]) AND status='active' ORDER BY created_at DESC
+                """, (store_id, [str(project_id) for project_id in project_ids]))
+            else:
+                return []
+            return [dict(row) for row in cursor.fetchall()]
+
+    def add_project_member(self, *, store_id: str, project_id: str, user_id: str,
+                           actor_id: str | None = None, request_id: uuid.UUID | None = None) -> dict:
+        with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute("""
+                INSERT INTO project_members(store_id, project_id, user_id, status, removed_at)
+                SELECT %s,%s,id,'active',NULL FROM users
+                WHERE store_id=%s AND id=%s AND status='active' AND role='operator'
+                ON CONFLICT (store_id, project_id, user_id)
+                DO UPDATE SET status='active', removed_at=NULL
+                RETURNING id, store_id, project_id, user_id, status, created_at, removed_at
+            """, (store_id, project_id, store_id, user_id))
+            row = cursor.fetchone()
+            if not row:
+                raise ValueError("member_not_found")
+            append_audit_event(
+                connection, EventContext(request_id or uuid.uuid4(), store_id=uuid.UUID(store_id),
+                                         project_id=uuid.UUID(project_id), actor_id=uuid.UUID(actor_id) if actor_id else None),
+                AuditAction.PROJECT_MEMBERSHIP_CHANGED, object_type=ObjectType.PROJECT,
+                object_id=uuid.UUID(project_id),
+            )
+            return dict(row)
+
+    def remove_project_member(self, *, store_id: str, project_id: str, user_id: str,
+                              actor_id: str | None = None, request_id: uuid.UUID | None = None) -> bool:
+        with self.database() as connection, connection.cursor() as cursor:
+            cursor.execute("""
+                UPDATE project_members SET status='removed', removed_at=clock_timestamp()
+                WHERE store_id=%s AND project_id=%s AND user_id=%s AND status='active'
+            """, (store_id, project_id, user_id))
+            changed = cursor.rowcount == 1
+            if changed:
+                append_audit_event(
+                    connection, EventContext(request_id or uuid.uuid4(), store_id=uuid.UUID(store_id),
+                                             project_id=uuid.UUID(project_id), actor_id=uuid.UUID(actor_id) if actor_id else None),
+                    AuditAction.PROJECT_MEMBERSHIP_CHANGED, object_type=ObjectType.PROJECT,
+                    object_id=uuid.UUID(project_id),
+                )
+            return changed
+
+    def revoke_execution_authorization(self, *, store_id: str, project_id: str, authorization_id: str,
+                                       actor_id: str | None = None, request_id: uuid.UUID | None = None) -> bool:
+        with self.database() as connection, connection.cursor() as cursor:
+            cursor.execute("""
+                UPDATE execution_authorizations SET status='revoked', revoked_at=clock_timestamp()
+                WHERE store_id=%s AND project_id=%s AND id=%s AND status='approved'
+            """, (store_id, project_id, authorization_id))
+            changed = cursor.rowcount == 1
+            if changed:
+                cursor.execute("SELECT project_id FROM execution_authorizations WHERE store_id=%s AND id=%s",
+                               (store_id, authorization_id))
+                row = cursor.fetchone()
+                if row:
+                    append_audit_event(
+                        connection, EventContext(request_id or uuid.uuid4(), store_id=uuid.UUID(store_id),
+                                                 project_id=uuid.UUID(str(row[0])),
+                                                 actor_id=uuid.UUID(actor_id) if actor_id else None),
+                        AuditAction.AUTHORIZATION_REVOKED, object_type=ObjectType.BUDGET_AUTHORIZATION,
+                        object_id=uuid.UUID(authorization_id),
+                    )
+            return changed
+
+    def create_approval(self, *, store_id: str, project_id: str, submitted_by: str,
+                        values: dict, decided_by: str | None = None,
+                        request_id: uuid.UUID | None = None) -> dict:
+        with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            decision = values["decision"]
+            source_id = values.get("source_approval_id")
+            if values["approval_type"] == "owner_adoption":
+                cursor.execute("""
+                    SELECT id, approval_type, decision, target_type, target_id, target_version, adopted_at
+                    FROM approvals
+                    WHERE id=%s AND store_id=%s AND project_id=%s
+                    FOR UPDATE
+                """, (source_id, store_id, project_id))
+                source = cursor.fetchone()
+                if (not source or source["approval_type"] != "operator_review" or source["decision"] != "pending"
+                        or source["adopted_at"] is not None or source["target_type"] != values["target_type"]
+                        or str(source["target_id"]) != str(values["target_id"])
+                        or source["target_version"] != values.get("target_version")):
+                    raise ValueError("source_approval_unavailable_store")
+            cursor.execute("""
+                INSERT INTO approvals(
+                    store_id, project_id, approval_type, target_type, target_id, target_version,
+                    submitted_by, decided_by, source_approval_id, decision, reason, decided_at
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,
+                          CASE WHEN %s IS NULL THEN NULL ELSE clock_timestamp() END)
+                RETURNING *
+            """, (store_id, project_id, values["approval_type"], values["target_type"], values["target_id"],
+                  values.get("target_version"), submitted_by, decided_by, values.get("source_approval_id"),
+                  decision, values.get("reason"), decided_by))
+            approval = dict(cursor.fetchone())
+            if values["approval_type"] == "owner_adoption":
+                cursor.execute("""
+                    UPDATE approvals SET adopted_by=%s, adopted_at=clock_timestamp()
+                    WHERE id=%s AND adopted_at IS NULL
+                """, (decided_by, source_id))
+                if cursor.rowcount != 1:
+                    raise ValueError("source_approval_unavailable_store")
+            append_audit_event(
+                connection, EventContext(request_id or uuid.uuid4(), store_id=uuid.UUID(store_id),
+                                         project_id=uuid.UUID(project_id), actor_id=uuid.UUID(submitted_by)),
+                AuditAction.APPROVAL_DECIDED, object_type=ObjectType.APPROVAL,
+                object_id=uuid.UUID(str(approval["id"])),
+            )
+            return approval
+
+    def approvals(self, *, store_id: str, project_id: str) -> list[dict]:
+        with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute("""
+                SELECT id, project_id, approval_type, target_type, target_id, target_version,
+                       submitted_by, decided_by, decision, reason, created_at, decided_at
+                FROM approvals WHERE store_id=%s AND project_id=%s ORDER BY created_at DESC
+            """, (store_id, project_id))
+            return [dict(row) for row in cursor.fetchall()]
+
+    def approval(self, *, store_id: str, project_id: str, approval_id: str) -> dict | None:
+        with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute("""
+                SELECT * FROM approvals WHERE store_id=%s AND project_id=%s AND id=%s
+            """, (store_id, project_id, approval_id))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def consume_execution_authorization(self, job_id: str, worker_id: str, *,
+                                        prepared_job: dict | None = None) -> tuple[bool, str | None]:
+        """Atomically consume one call and the requested image count for a job."""
+        with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute("""
+                SELECT project_id_uuid, authorization_id, authorization_consumed, request
+                FROM generation_jobs WHERE id=%s AND claimed_by=%s AND status='running'
+                    AND lease_until > clock_timestamp() AND dispatch_id IS NULL
+                FOR UPDATE
+            """, (job_id, worker_id))
+            job = cursor.fetchone()
+            if not job:
+                return False, "job_lease_lost"
+            if prepared_job is not None and not self._same_submission(job, prepared_job):
+                return False, "authorization_scope_mismatch"
+            if not job["authorization_id"]:
+                return False, "authorization_missing"
+            refusal = self._dispatch_authorization_refusal(cursor, job)
+            if refusal:
+                return False, refusal
+            if job["authorization_consumed"]:
+                return True, None
+            count = job["request"]["count"]
+            cursor.execute("""
+                UPDATE execution_authorizations
+                SET used_calls=used_calls+1, used_images=used_images+%s
+                WHERE id=%s AND status='approved' AND revoked_at IS NULL
+                  AND expires_at>clock_timestamp()
+                  AND used_calls+1<=max_calls AND used_images+%s<=max_images
+                RETURNING id
+            """, (count, job["authorization_id"], count))
+            if not cursor.fetchone():
+                return False, "authorization_exhausted"
+            cursor.execute("UPDATE generation_jobs SET authorization_consumed=true WHERE id=%s", (job_id,))
+            return True, None
+
+    @staticmethod
+    def _same_submission(job, prepared_job) -> bool:
+        return all(job[key] == prepared_job.get(key) for key in ("project_id_uuid", "authorization_id", "request"))
+
+    @staticmethod
+    def _dispatch_authorization_refusal(cursor, job) -> str | None:
+        cursor.execute("""
+            SELECT *, approved_at <= clock_timestamp() AND expires_at > clock_timestamp() AS current
+            FROM execution_authorizations WHERE id=%s FOR UPDATE
+        """, (job["authorization_id"],))
+        authorization = cursor.fetchone()
+        if (not authorization or authorization["status"] != "approved"
+                or authorization["revoked_at"] is not None or not authorization["current"]):
+            return "authorization_invalid"
+        if not matches_execution_scope(authorization, job["project_id_uuid"], job["request"]):
+            return "authorization_scope_mismatch"
+        return None
+
+    def record_permission_denial(self, *, request_id: uuid.UUID, access, action: str,
+                                 project_id=None, job_id=None, authorization_id=None, reason: str):
+        """Write a safe denial event without persisting submitted credentials or prompts."""
+        try:
+            with self.database() as connection, connection.cursor() as cursor:
+                resolved_project = uuid.UUID(str(project_id)) if project_id else None
+                resolved_job = uuid.UUID(str(job_id)) if job_id else None
+                if resolved_project and access:
+                    cursor.execute("SELECT 1 FROM projects WHERE store_id=%s AND id=%s",
+                                   (str(access.store_id), str(resolved_project)))
+                    if not cursor.fetchone():
+                        resolved_project = resolved_job = None
+                append_audit_event(
+                    connection,
+                    EventContext(request_id, store_id=access.store_id if access else None,
+                                 project_id=resolved_project, actor_id=access.user_id if access else None),
+                    AuditAction.PERMISSION_DENIED, object_type=ObjectType.JOB if resolved_job else ObjectType.PROJECT,
+                    object_id=resolved_job or resolved_project,
+                    outcome=AuditOutcome.DENIED,
+                    error_code=(
+                        ErrorCode.PROJECT_ACCESS_DENIED if reason.startswith("project") else
+                        ErrorCode.AUTHORIZATION_INVALID if reason.startswith("authorization") else
+                        ErrorCode.ACCESS_DENIED
+                    ),
+                )
+        except (psycopg2.Error, ValueError):
+            return
+
+    def deny_job_submission(self, job_id: str, worker_id: str, *, reservation: tuple[str, int] | None,
+                            error: str = "当前调用授权已失效或超出批准范围",
+                            error_code: ErrorCode = ErrorCode.AUTHORIZATION_INVALID):
+        """Fail a submission rejected before calling the adapter and release its reservation."""
+        release_quota = reservation is not None
+        with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute("""
+                UPDATE generation_jobs
+                SET status='failed', error=%s, updated_at=now(),
+                    claimed_by=NULL, lease_until=NULL,
+                    authorization_consumed=authorization_consumed AND NOT %s
+                WHERE id=%s AND claimed_by=%s AND status='running' AND lease_until > clock_timestamp()
+                  AND remote_id IS NULL AND dispatch_receipt_status IS NULL
+                  AND (NOT %s OR authorization_consumed)
+                RETURNING id, event_request_id, status, project_id_uuid,
+                          (SELECT store_id FROM projects WHERE id=project_id_uuid) AS store_id
+            """, (error, release_quota, job_id, worker_id, release_quota))
+            row = cursor.fetchone()
+            if row is None:
+                return
+            if reservation:
+                authorization_id, count = reservation
+                cursor.execute("""
+                    UPDATE execution_authorizations SET used_calls=used_calls-1, used_images=used_images-%s
+                    WHERE id=%s
+                """, (count, authorization_id))
+            self._append_generation_event(connection, row, JobPhase.STATUS_CHANGED, error_code=error_code)
+            if row["store_id"] and error_code == ErrorCode.AUTHORIZATION_INVALID:
+                append_audit_event(
+                    connection, EventContext(uuid.UUID(str(row["event_request_id"])),
+                                             store_id=uuid.UUID(str(row["store_id"])),
+                                             project_id=uuid.UUID(str(row["project_id_uuid"]))),
+                    AuditAction.AUTHORIZATION_DENIED, object_type=ObjectType.JOB,
+                    object_id=uuid.UUID(job_id), outcome=AuditOutcome.DENIED,
+                    error_code=ErrorCode.AUTHORIZATION_INVALID,
+                )
 
     def claim(self, worker_id: str) -> dict | None:
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
@@ -240,22 +588,40 @@ class Store:
         return dispatch_id
 
     @contextmanager
-    def dispatch_handoff(self, job_id: str, worker_id: str, dispatch_id: str):
+    def dispatch_handoff(self, job_id: str, worker_id: str, dispatch_id: str, *,
+                         prepared_job: dict | None = None):
         # Reclamation takes the same lock. Keep it through the adapter call; leases and
         # their heartbeats can still be renewed on a separate connection.
-        with self.database() as connection, connection.cursor() as cursor:
+        with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute("SELECT pg_advisory_xact_lock(18001832, hashtext(%s))", (job_id,))
 
             def verify():
                 try:
                     cursor.execute("""
-                        SELECT 1 FROM generation_jobs WHERE id=%s AND claimed_by=%s AND dispatch_id=%s
+                        SELECT project_id_uuid, authorization_id, authorization_consumed, request
+                        FROM generation_jobs
+                        WHERE id=%s AND claimed_by=%s AND dispatch_id=%s
                           AND status='running' AND lease_until > clock_timestamp()
                     """, (job_id, worker_id, dispatch_id))
                 except (psycopg2.InterfaceError, psycopg2.OperationalError):
                     raise LeaseLost("Generation dispatch connection was lost") from None
-                if not cursor.fetchone():
+                row = cursor.fetchone()
+                if not row:
                     raise LeaseLost("Generation job cannot enter the provider adapter")
+                if prepared_job is not None and not self._same_submission(row, prepared_job):
+                    raise AuthorizationDenied("authorization_scope_mismatch")
+                if row["authorization_id"]:
+                    if not row["authorization_consumed"]:
+                        raise AuthorizationDenied("authorization_missing")
+                    refusal = self._dispatch_authorization_refusal(cursor, row)
+                    if refusal:
+                        raise AuthorizationDenied(refusal)
+                reference_id = row["request"].get("reference_asset_id")
+                if row["project_id_uuid"] and reference_id:
+                    cursor.execute("SELECT project_id_uuid FROM generation_assets WHERE id=%s", (reference_id,))
+                    asset = cursor.fetchone()
+                    if not asset or not reference_in_project(asset, row["project_id_uuid"]):
+                        raise AuthorizationDenied("authorization_scope_mismatch")
 
             verify()
             yield verify
@@ -356,30 +722,34 @@ class Store:
 
     def save_asset(self, asset_id: str, object_key: str, mime: str, content: bytes, *,
                    job_id: str | None = None, metadata: dict | None = None,
-                   storage_location: str = "private", worker_id: str | None = None) -> dict:
+                   storage_location: str = "private", worker_id: str | None = None,
+                   project_id_uuid: str | None = None) -> dict:
         bucket = self.bucket(storage_location)
         digest = sha256(content).hexdigest()
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
             self._lock_job_for_asset(cursor, job_id, worker_id)
             cursor.execute("""
-                INSERT INTO generation_asset_intents(id, job_id, storage_location, object_key, mime,
+                INSERT INTO generation_asset_intents(id, job_id, project_id_uuid, storage_location, object_key, mime,
                                                      byte_size, content_digest, metadata)
-                SELECT %s,%s,%s,%s,%s,%s,%s,%s WHERE NOT EXISTS (SELECT 1 FROM generation_assets WHERE id=%s)
+                SELECT %s,%s,%s,%s,%s,%s,%s,%s,%s WHERE NOT EXISTS (SELECT 1 FROM generation_assets WHERE id=%s)
                 ON CONFLICT (id) DO NOTHING
-            """, (asset_id, job_id, storage_location, object_key, mime, len(content), digest, Json(metadata or {}), asset_id))
+            """, (asset_id, job_id, project_id_uuid, storage_location, object_key, mime, len(content), digest,
+                  Json(metadata or {}), asset_id))
 
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
             self._lock_job_for_asset(cursor, job_id, worker_id)
             cursor.execute("SELECT * FROM generation_asset_intents WHERE id=%s FOR UPDATE", (asset_id,))
             intent = cursor.fetchone()
-            if intent and (intent["storage_location"], intent["object_key"], intent["job_id"],
-                           intent["content_digest"], intent["mime"]) != (storage_location, object_key, job_id, digest, mime):
+            if intent and (intent["storage_location"], intent["object_key"], intent["job_id"], intent.get("project_id_uuid"),
+                           intent["content_digest"], intent["mime"]) != (storage_location, object_key, job_id,
+                                                                           project_id_uuid, digest, mime):
                 raise ValueError("Asset ID belongs to another storage location, key, job or content")
             cursor.execute("SELECT * FROM generation_assets WHERE id=%s", (asset_id,))
             existing = cursor.fetchone()
             if existing:
-                if (existing["storage_location"], existing["object_key"], existing["job_id"]) != (storage_location, object_key, job_id):
-                    raise ValueError("Asset ID belongs to another storage location, key or job")
+                if (existing["storage_location"], existing["object_key"], existing["job_id"],
+                        existing["project_id_uuid"]) != (storage_location, object_key, job_id, project_id_uuid):
+                    raise ValueError("Asset ID belongs to another storage location, key, job or project")
                 cursor.execute("DELETE FROM generation_asset_intents WHERE id=%s", (asset_id,))
                 return dict(existing)
             # Insert first to check uniqueness before writing bytes. The earlier intent
@@ -431,10 +801,10 @@ class Store:
     @staticmethod
     def _index_asset(cursor, intent) -> dict:
         cursor.execute("""
-            INSERT INTO generation_assets(id,job_id,object_key,mime,byte_size,metadata,storage_location)
-            VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING *
-        """, (intent["id"], intent["job_id"], intent["object_key"], intent["mime"], intent["byte_size"],
-              Json(intent["metadata"]), intent["storage_location"]))
+            INSERT INTO generation_assets(id,job_id,project_id_uuid,object_key,mime,byte_size,metadata,storage_location)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *
+        """, (intent["id"], intent["job_id"], intent.get("project_id_uuid"), intent["object_key"], intent["mime"],
+              intent["byte_size"], Json(intent["metadata"]), intent["storage_location"]))
         asset = dict(cursor.fetchone())
         cursor.execute("DELETE FROM generation_asset_intents WHERE id=%s", (intent["id"],))
         return asset

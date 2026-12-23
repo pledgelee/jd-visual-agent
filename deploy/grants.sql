@@ -10,7 +10,7 @@ GRANT SELECT (id, job_id, kind, receipt_status), INSERT (id, job_id, kind, remot
     UPDATE (receipt_status, remote_id, usage)
     ON public.generation_provider_attempts TO jd_visual_runtime;
 GRANT SELECT, INSERT ON public.generation_assets TO jd_visual_runtime;
-GRANT SELECT, DELETE, INSERT (id, job_id, storage_location, object_key, mime, byte_size, content_digest, metadata),
+GRANT SELECT, DELETE, INSERT (id, job_id, project_id_uuid, storage_location, object_key, mime, byte_size, content_digest, metadata),
     UPDATE (check_after)
     ON public.generation_asset_intents TO jd_visual_runtime;
 GRANT SELECT, INSERT, DELETE ON public.generation_worker_heartbeats TO jd_visual_runtime;
@@ -22,6 +22,13 @@ GRANT SELECT, INSERT ON public.events TO jd_visual_runtime;
 GRANT SELECT (store_id), UPDATE (singleton) ON public.account_instance
     TO jd_visual_runtime, jd_visual_recovery;
 GRANT SELECT, INSERT ON public.stores TO jd_visual_runtime;
+-- T-03 project scope and authorization policy. The runtime role can only mutate
+-- state through the authenticated API and Worker paths.
+GRANT SELECT, INSERT, UPDATE ON public.projects TO jd_visual_runtime;
+GRANT SELECT, INSERT, UPDATE ON public.project_members TO jd_visual_runtime;
+GRANT SELECT, INSERT, UPDATE ON public.approvals TO jd_visual_runtime;
+GRANT SELECT, INSERT, UPDATE (used_calls, used_images, status, revoked_at)
+    ON public.execution_authorizations TO jd_visual_runtime;
 GRANT SELECT, INSERT ON public.users, public.sessions, public.invitations,
     public.password_reset_tokens, public.owner_transfer_requests TO jd_visual_runtime;
 GRANT UPDATE (role, status, password_hash, version) ON public.users TO jd_visual_runtime;

@@ -17,6 +17,9 @@
 | `sessions`、`invitations`、`password_reset_tokens`、`login_attempts` | 会话与一次性码只保存摘要 | 记录有效期、使用及撤销时间。登录失败计数按规范化登录名摘要共享。 |
 | `account_assignments`、`owner_transfer_requests` | 未完成指派需要活跃成员，每店仅一条待确认移交 | T-25 接入时在业务事务内同步登记与关闭指派。负责人移交同时交换角色、转交未完成指派并撤销双方会话。 |
 | `owner_recoveries` | 以请求编号关联审计 | 记录受控主机恢复操作的运维标识、数据库角色和原因。 |
+| `projects`、`project_members` | 项目属于店铺，成员唯一且可移除 | 负责人创建项目并管理运营成员。运营的对象范围来自 active 成员行，不能由请求体伪造。 |
+| `approvals` | 目标、版本、提交人和决定；负责人采纳带 `source_approval_id` | `operator_review` 与 `owner_adoption` 分开保存。`adopted_at` 在锁定的源审阅行上一次性写入，重复采纳回滚。 |
+| `execution_authorizations` | 服务商、模型、媒体、操作、尺寸、质量、范围、调用/图片上限、已用量、有效期和撤回状态 | 仅 active owner 可批准。Worker 派发前持锁复核，`used_calls` 和 `used_images` 原子占用。 |
 
 发布时显式执行迁移，Web 和独立 Worker 校验已应用版本。旧的运行、等待和保存失败记录在升级时解除旧租约。可确认异步的运行或等待任务归入等待，其余归入待核对并保留上游编号和用量。历史 `project_id` 需要按[迁移顺序](#migrations)另行绑定到正式项目。
 
@@ -61,6 +64,7 @@
 1. 先盘点现有 `generation_jobs`、`generation_assets`、MinIO 对象和本机响应缓存。保留当前任务 ID、上游编号、原请求与错误信息。
 2. 建立 migration_history，备份数据库与生成对象索引，在数据库副本执行迁移并验证现有任务查询和产物读取。
 3. 新增 store/user/project/asset-version/approval 等业务表。现有 project_id 文本不能直接当成已授权业务项目，先加独立关联字段。
+   T-03 迁移 `0009_permissions.sql` 建立 `projects`、`project_members`、`approvals`、`execution_authorizations`，并在 `generation_jobs` 增加 `project_id_uuid`、`authorization_id`、`requested_by`、`authorization_consumed`，在生成资产及写入意图中增加项目关联。历史文本任务保持兼容但不获得正式项目权限。
 4. 原有独立工作台任务标为 `legacy_workbench`，来源与费用状态保留，未由负责人明确关联到真实项目的任务不进入正式素材包。
 5. 逐项登记原资产版本、摘要、类型和可见范围，保留原审批事实。原桶的商品公开素材继续按原策略读取。发现历史内部原件时，先列出影响，在受控区复制并验证摘要、权限、预览与引用，再切换引用。旧公开副本单独列入负责人授权的处置清单，不能假定已收回外部下载。
 6. 两笔已计费无成图任务保留待核对和供应商记录证据，不能迁移为成功或零费用。已有成功蓝杯/绿杯结果保留为测试产物。
@@ -81,3 +85,7 @@
 | 正式交付 | 确认清单、打包任务、可用包，最后单独登记运营交接 | 打包失败或断点下载都复用原清单。源版本失效时终止发布该包 |
 
 费用占用在创建执行尝试时只做一次。Worker 提交前复查原占用与授权，不二次扣减。每次重试先判断是否会新增上游调用。确认未提交或确认未计费时释放相应费用占用。已发出的调用仍计入批准次数，恢复已有结果不再占用。结果未知时留待核对，禁止自动改成第二次付费调用。
+
+T-03 在 Worker 领取任务后按同项目的授权原子占用一次调用及请求张数，再持派发锁复核持久化参数和参考图归属。确认在进入供应商适配器前拦截提交时，事务同时扣回原授权的 used_calls 和 used_images、清除任务的 authorization_consumed 并将任务置为 failed。保留已有派发编号和拒绝审计供核对。进程中断或已进入适配器的尝试保留占用，供 T-27 使用提交证据和费用记录对账。
+
+新上传的项目参考图按存储位置、项目 UUID 和内容摘要去重。历史资产保留原 ID。项目编辑要求参考图记录的项目 UUID 与任务一致，包括私有桶中历史上未关联项目的记录。
