@@ -94,7 +94,7 @@ def expire_grant(grant_id):
 def verify_persistence(root):
     events = [json.loads(line) for line in (root / "provider-events.jsonl").read_text().splitlines()]
     assert sorted((event["operation"], event["subject"]) for event in events) == [
-        ("submit", "qa-authorized-model"), ("submit", "qa-simulated-model"),
+        ("submit", "qa-authorized-model"), ("submit", "qa-authorized-model"), ("submit", "qa-simulated-model"),
     ], events
     with Store().database() as connection, connection.cursor() as cursor:
         cursor.execute("""SELECT j.request->>'provider_id', u.role, j.status, j.project_id_uuid IS NOT NULL,
@@ -106,11 +106,12 @@ def verify_persistence(root):
                           ORDER BY j.request->>'provider_id'""")
         assert cursor.fetchall() == [
             ("qa-authorized", "operator", "succeeded", True, True, True, "owner", 1, 2),
+            ("qa-authorized", "operator", "succeeded", True, True, True, "owner", 1, 2),
             ("qa-simulated", "operator", "succeeded", True, False, None, None, None, None),
         ]
         cursor.execute("SELECT DISTINCT storage_location FROM generation_assets")
         assert cursor.fetchall() == [("private",)]
-    print("PostgreSQL and provider log confirm two operator jobs, one owner grant charged once for two images, and private assets.")
+    print("PostgreSQL and provider log confirm three operator jobs with one submission each, both owner grants charged once for two images, and private assets.")
 
 
 def run(root, browser, evidence):

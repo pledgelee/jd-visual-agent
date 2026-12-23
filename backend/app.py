@@ -25,7 +25,9 @@ from backend.media import MAX_IMAGE_BYTES, MEDIA_EXTENSIONS, inspect_image
 from backend.migrations import SchemaMismatch
 from backend.providers.base import is_simulated_provider
 from backend.providers.registry import ProviderRegistry
-from backend.permissions import PermissionDenied, allowed_actions, reference_in_project, require_permission
+from backend.permissions import (
+    MAX_GENERATION_COUNT, ExecutionScope, PermissionDenied, allowed_actions, reference_in_project, require_permission,
+)
 from backend.settings import ROOT, generation_storage, load_providers, runtime_data_dir, server_mode
 from backend.store import StorageUnavailable, Store
 from backend.worker import Worker, response_path
@@ -51,7 +53,7 @@ class JobInput(BaseModel):
     prompt: str = Field(min_length=1, max_length=12000)
     size: str = Field(default="1024x1024", max_length=50)
     quality: str = Field(default="low", max_length=50)
-    count: int = Field(default=1, ge=1, le=4)
+    count: int = Field(default=1, ge=1, le=MAX_GENERATION_COUNT)
     reference_asset_id: uuid.UUID | None = None
     authorization_id: uuid.UUID | None = None
     idempotency_key: uuid.UUID
@@ -79,7 +81,7 @@ class AuthorizationInput(BaseModel):
     max_calls: int = Field(gt=0, le=1000000)
     max_images: int = Field(gt=0, le=1000000)
     expires_at: AwareDatetime
-    scope: dict = Field(default_factory=dict)
+    scope: ExecutionScope = Field(default_factory=ExecutionScope)
 
 
 class ProjectInput(BaseModel):
@@ -357,6 +359,12 @@ def create_app() -> FastAPI:
             raise HTTPException(404, "成员不存在")
         return {"removed": True}
 
+    def approved_reference_in_project(scope: ExecutionScope, project_id: uuid.UUID) -> bool:
+        if scope.reference_asset_id is None:
+            return True
+        reference = store.asset(str(scope.reference_asset_id))
+        return reference is not None and reference_in_project(reference, project_id)
+
     @app.post("/api/projects/{project_id}/authorizations", status_code=201, dependencies=[Depends(require_schema)])
     def create_authorization(project_id: uuid.UUID, payload: AuthorizationInput, request: Request):
         access = enforce(request, "approval.budget", {"project_id": project_id}) if server else None
@@ -366,7 +374,13 @@ def create_app() -> FastAPI:
             raise HTTPException(422, "授权有效期必须在未来")
         if access.role != "owner":
             raise HTTPException(403, "仅店铺负责人可批准调用授权")
+        if not payload.scope.valid_for(payload.operation, payload.max_images):
+            raise HTTPException(422, "授权的参考图须与操作一致，单次张数须在图片总额度内")
+        if not approved_reference_in_project(payload.scope, project_id):
+            raise HTTPException(422, "授权参考图必须属于当前项目")
         values = payload.model_dump(mode="json")
+        scope = payload.scope.model_dump(mode="json", exclude_none=True)
+        values["scope"] = scope
         try:
             authorization = store.create_execution_authorization(
                 store_id=str(access.store_id), project_id=str(project_id), approved_by=str(access.user_id), values=values,
@@ -374,7 +388,7 @@ def create_app() -> FastAPI:
             )
         except psycopg2.errors.ForeignKeyViolation:
             raise HTTPException(404, "项目不存在") from None
-        return {"authorization": authorization, "allowed_actions": ["job.create", "worker.execute"]}
+        return {"authorization": {**authorization, "scope": scope}, "allowed_actions": ["job.create", "worker.execute"]}
 
     @app.get("/api/projects/{project_id}/authorizations", dependencies=[Depends(require_schema)])
     def list_authorizations(project_id: uuid.UUID, request: Request):
@@ -387,21 +401,17 @@ def create_app() -> FastAPI:
             raise HTTPException(404, "项目不存在")
         now = datetime.now(timezone.utc)
         for authorization in authorizations:
-            scope = authorization["scope"]
-            count = scope.get("count")
-            safe_scope = {"count": count} if type(count) is int and 1 <= count <= 4 else {}
-            reference = scope.get("reference_asset_id")
-            if isinstance(reference, str):
-                try:
-                    safe_scope["reference_asset_id"] = str(uuid.UUID(reference))
-                except ValueError:
-                    pass
-            authorization["scope"] = safe_scope
+            scope = ExecutionScope.from_authorization(authorization)
+            if scope is not None and not approved_reference_in_project(scope, project_id):
+                scope = None
+            authorization["scope"] = scope.model_dump(mode="json", exclude_none=True) if scope is not None else {}
             if authorization["status"] == "approved":
-                if authorization["expires_at"] <= now:
+                if scope is None:
+                    authorization["status"] = "invalid"
+                elif authorization["expires_at"] <= now:
                     authorization["status"] = "expired"
                 elif (authorization["used_calls"] >= authorization["max_calls"]
-                      or authorization["used_images"] + safe_scope.get("count", 1) > authorization["max_images"]):
+                      or authorization["used_images"] + (scope.count or 1) > authorization["max_images"]):
                     authorization["status"] = "exhausted"
         actions, _ = allowed_actions(access, resource)
         return {"authorizations": authorizations,

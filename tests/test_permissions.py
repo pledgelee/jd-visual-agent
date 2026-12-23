@@ -113,12 +113,16 @@ class PermissionApiTests(unittest.TestCase):
             "expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(), "scope": scope or {},
         }
 
-    def grant(self, project, *, operation="generate", scope=None):
+    def grant(self, project, *, operation="generate", scope=None, **overrides):
         response = self.owner.post(f"/api/projects/{project}/authorizations", json=self.grant_input(
             operation=operation, scope=scope,
-        ))
+        ) | overrides)
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()["authorization"]["id"]
+
+    def set_stored_scope(self, authorization, scope):
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("UPDATE execution_authorizations SET scope=%s WHERE id=%s", (Json(scope), authorization))
 
     @staticmethod
     def job_input(project, authorization, **overrides):
@@ -200,6 +204,14 @@ class PermissionApiTests(unittest.TestCase):
                 self.assertNotIn(job_id, conflict.text)
                 self.assertNotIn("job", conflict.json())
 
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("UPDATE execution_authorizations SET expires_at=clock_timestamp() WHERE id=%s", (grant,))
+        expired_replay = operator.post("/api/jobs", json=payload)
+        self.assertEqual(expired_replay.status_code, 202, expired_replay.text)
+        self.assertEqual(expired_replay.json(), {"created": False, "job": created.json()["job"]})
+        fresh = operator.post("/api/jobs", json={**payload, "idempotency_key": str(uuid4())})
+        self.assertEqual(fresh.status_code, 403, fresh.text)
+
         revoke = self.owner.post(f"/api/projects/{project}/authorizations/{grant}/revoke")
         self.assertEqual(revoke.status_code, 200)
         self.assertEqual(operator.post("/api/jobs", json=payload).json()["job"]["id"], job_id)
@@ -213,6 +225,7 @@ class PermissionApiTests(unittest.TestCase):
         self.assertFalse(provider.log.exists())
 
     def test_authorization_list_is_scoped_to_active_project_membership(self):
+        self.enterContext(patch.dict(os.environ, {"MINIO_PRIVATE_BUCKET": os.environ["JD_QA_PRIVATE_BUCKET"]}))
         project = self.project()
         other = self.project("项目二")
         operator, operator_id = self.operator()
@@ -223,9 +236,11 @@ class PermissionApiTests(unittest.TestCase):
         empty = operator.get(url)
         self.assertEqual(empty.status_code, 200, empty.text)
         self.assertEqual(empty.json(), {"authorizations": [], "allowed_actions": ["authorization.read"]})
-        reference = str(uuid4())
+        uploaded = self.owner.post(f"/api/assets?project_id={project}", content=image_bytes())
+        self.assertEqual(uploaded.status_code, 201, uploaded.text)
+        reference = uploaded.json()["id"]
         approved = self.grant(project, operation="edit", scope={
-            "count": 2, "reference_asset_id": reference, "ignored": "private fixture value",
+            "count": 2, "reference_asset_id": reference,
         })
         revoked = self.grant(project)
         expired = self.grant(project)
@@ -301,7 +316,7 @@ class PermissionApiTests(unittest.TestCase):
         self.assertEqual(self.owner.post(f"/api/projects/{project}/members", json={"user_id": operator_id}).status_code, 201)
         url = f"/api/projects/{project}/authorizations"
 
-        denied = operator.post(url, json=self.grant_input(scope={"ignored": "private fixture value"}))
+        denied = operator.post(url, json=self.grant_input(scope={"count": 1}))
         self.assert_project_denial(denied, project, operator_id, "access_denied")
         denied = operator.post(f"{url}/{grant}/revoke")
         self.assert_project_denial(denied, project, operator_id, "access_denied")
@@ -342,12 +357,23 @@ class PermissionApiTests(unittest.TestCase):
         other = self.project("项目二")
         operator, operator_id = self.operator()
         self.assertEqual(self.owner.post(f"/api/projects/{project}/members", json={"user_id": operator_id}).status_code, 201)
-        for asset_project in (None, other):
+        for asset_project in (None, other, "missing"):
             with self.subTest(asset_project=asset_project):
                 asset_id = str(uuid4())
-                self.store.save_asset(asset_id, f"qa/{asset_id}.png", "image/png", image_bytes(),
-                                      project_id_uuid=asset_project, storage_location="private")
-                authorization = self.grant(project, operation="edit", scope={"reference_asset_id": asset_id})
+                if asset_project != "missing":
+                    self.store.save_asset(asset_id, f"qa/{asset_id}.png", "image/png", image_bytes(),
+                                          project_id_uuid=asset_project, storage_location="private")
+                scope = {"reference_asset_id": asset_id}
+                url = f"/api/projects/{project}/authorizations"
+                denied = self.owner.post(url, json=self.grant_input(operation="edit", scope=scope))
+                self.assertEqual(denied.status_code, 422, denied.text)
+
+                authorization = self.grant(project)
+                with self.store.database() as connection, connection.cursor() as cursor:
+                    cursor.execute("UPDATE execution_authorizations SET operation='edit', scope=%s WHERE id=%s",
+                                   (Json(scope), authorization))
+                listed = next(row for row in operator.get(url).json()["authorizations"] if row["id"] == authorization)
+                self.assertEqual((listed["status"], listed["scope"]), ("invalid", {}))
                 payload = self.job_input(project, authorization, operation="edit", reference_asset_id=asset_id)
                 key = str(uuid4())
                 response = operator.post("/api/jobs", json={**payload, "idempotency_key": key})
@@ -368,7 +394,10 @@ class PermissionApiTests(unittest.TestCase):
         asset_id = str(uuid4())
         self.store.save_asset(asset_id, f"qa/{asset_id}.png", "image/png", image_bytes(),
                               project_id_uuid=project, storage_location="private")
-        authorization = self.grant(project, operation="edit", scope={"reference_asset_id": str(uuid4())})
+        uploaded = self.owner.post(f"/api/assets?project_id={project}", content=image_bytes())
+        self.assertEqual(uploaded.status_code, 201, uploaded.text)
+        other_id = uploaded.json()["id"]
+        authorization = self.grant(project, operation="edit", scope={"reference_asset_id": other_id})
         job = self.queue(self.job_input(project, authorization, operation="edit", reference_asset_id=asset_id), project)
         with patch.object(self.store, "read_asset", wraps=self.store.read_asset) as read_asset:
             self.assertTrue(worker.run_once())
@@ -433,14 +462,64 @@ class PermissionApiTests(unittest.TestCase):
         retry = operator.post(f"/api/assets?project_id={project}", content=image_bytes())
         self.assertEqual(retry.status_code, 201, retry.text)
         self.assertEqual(retry.json()["id"], asset_id)
-        authorization = self.grant(project, operation="edit", scope={"reference_asset_id": asset_id})
-        payload = self.job_input(project, authorization, operation="edit", reference_asset_id=asset_id)
+        scope = {"reference_asset_id": asset_id.upper(), "count": 1}
+        url = f"/api/projects/{project}/authorizations"
+        created = self.owner.post(url, json=self.grant_input(operation="edit", scope=scope))
+        self.assertEqual(created.status_code, 201, created.text)
+        approved = created.json()["authorization"]
+        canonical = {"reference_asset_id": asset_id, "count": 1}
+        self.assertEqual(approved["scope"], canonical)
+        authorization = approved["id"]
+        self.assertEqual(self.store.execution_authorization(authorization)[0]["scope"], canonical)
+        # Simulate an older row persisted before UUID normalization at creation.
+        self.set_stored_scope(authorization, scope)
+        listed = operator.get(url).json()["authorizations"][0]
+        self.assertEqual((listed["status"], listed["scope"]), ("approved", canonical))
+        payload = self.job_input(project, authorization, operation="edit", reference_asset_id=asset_id.upper())
         response = operator.post("/api/jobs", json={**payload, "idempotency_key": str(uuid4())})
         self.assertEqual(response.status_code, 202, response.text)
         self.assertEqual(self.owner.post("/api/auth/logout", json={}).status_code, 200)
         self.assertTrue(worker.run_once())
         self.assertEqual(len(provider.log.read_text(encoding="utf-8").splitlines()), 1)
         self.assertEqual(self.store.job(response.json()["job"]["id"])["status"], "succeeded")
+
+    def test_authorization_scope_validation_and_historical_denials(self):
+        worker, provider = self.generation()
+        project = self.project()
+        operator, operator_id = self.operator()
+        self.assertEqual(self.owner.post(f"/api/projects/{project}/members", json={"user_id": operator_id}).status_code, 201)
+        url = f"/api/projects/{project}/authorizations"
+        invalid_scopes = (
+            {"count": "2"}, {"count": True}, {"count": 2.0}, {"count": 0}, {"count": 5}, {"count": None},
+            {"reference_asset_id": str(uuid4())}, {"reference_asset_id": None}, {"unsupported": "private fixture value"},
+        )
+        for overrides in [
+            *({"scope": scope} for scope in invalid_scopes),
+            {"operation": "edit", "scope": {}},
+            {"operation": "edit", "scope": {"reference_asset_id": "invalid"}},
+            {"scope": {"count": 2}, "max_images": 1},
+        ]:
+            with self.subTest(overrides=overrides):
+                self.assertEqual(self.owner.post(url, json=self.grant_input() | overrides).status_code, 422)
+        self.assertEqual(self.owner.get(url).json()["authorizations"], [])
+
+        authorization = self.grant(project, max_images=1)
+        payload = self.job_input(project, authorization)
+        for scope in (*invalid_scopes, {"count": 2}):
+            with self.subTest(historical_scope=scope):
+                self.set_stored_scope(authorization, scope)
+                listed = operator.get(url).json()["authorizations"][0]
+                self.assertEqual((listed["status"], listed["scope"]), ("invalid", {}))
+                key = str(uuid4())
+                self.assertEqual(operator.post("/api/jobs", json={**payload, "idempotency_key": key}).status_code, 403)
+                self.assertIsNone(self.store.job_by_request(key))
+                job = self.queue(payload, project)
+                self.assertTrue(worker.run_once())
+                current = self.store.job(job["id"])
+                self.assertEqual((current["status"], current["authorization_consumed"]), ("failed", False))
+        self.assertFalse(provider.log.exists())
+        row = self.owner.get(url).json()["authorizations"][0]
+        self.assertEqual((row["used_calls"], row["used_images"]), (0, 0))
 
     def test_project_membership_filters_objects_and_revoked_session_is_denied(self):
         project = self.project()
