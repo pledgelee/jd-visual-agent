@@ -56,11 +56,15 @@ def main():
     import uvicorn
     from fastapi import FastAPI
     from PIL import Image
+    from ops.migrate_generation import main as migrate_generation
     previous_path = list(sys.path)
     import jd_visual_access
     sys.path[:] = previous_path
     with jd_visual_access.forward(False) as (_, ports):
         os.environ.update(jd_visual_access.environment(ports))
+        os.environ["JD_RUNTIME_MODE"] = "local"
+        if migrate_generation():
+            raise SystemExit(1)
         stop = threading.Event()
         if arguments.open_browser:
             threading.Thread(target=open_workbench_when_ready, args=(f"http://127.0.0.1:{arguments.port}", stop), daemon=True).start()
