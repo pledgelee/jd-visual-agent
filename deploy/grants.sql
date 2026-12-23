@@ -1,0 +1,44 @@
+-- Run as jd_visual_migration after applying migrations. The DBA grants database
+-- CONNECT and schema USAGE separately and restricts CREATE before migration.
+BEGIN;
+
+GRANT USAGE ON SEQUENCE public.event_ids TO jd_visual_runtime, jd_visual_recovery;
+
+GRANT SELECT ON public.migration_history TO jd_visual_runtime;
+GRANT SELECT, INSERT, UPDATE ON public.generation_jobs TO jd_visual_runtime;
+GRANT SELECT, INSERT ON public.generation_assets TO jd_visual_runtime;
+GRANT SELECT, INSERT, DELETE ON public.generation_worker_heartbeats TO jd_visual_runtime;
+GRANT UPDATE (seen_at) ON public.generation_worker_heartbeats TO jd_visual_runtime;
+-- Callers access event partitions through the parent table.
+GRANT SELECT, INSERT ON public.events TO jd_visual_runtime;
+
+-- PostgreSQL requires UPDATE on at least one column for SELECT FOR UPDATE.
+GRANT SELECT (store_id), UPDATE (singleton) ON public.account_instance
+    TO jd_visual_runtime, jd_visual_recovery;
+GRANT SELECT, INSERT ON public.stores TO jd_visual_runtime;
+GRANT SELECT, INSERT ON public.users, public.sessions, public.invitations,
+    public.password_reset_tokens, public.owner_transfer_requests TO jd_visual_runtime;
+GRANT UPDATE (role, status, password_hash, version) ON public.users TO jd_visual_runtime;
+GRANT UPDATE (last_seen_at, verified_at, revoked_at) ON public.sessions TO jd_visual_runtime;
+GRANT UPDATE (used_at, revoked_at)
+    ON public.invitations, public.password_reset_tokens TO jd_visual_runtime;
+GRANT UPDATE (status, resolved_at) ON public.owner_transfer_requests TO jd_visual_runtime;
+GRANT SELECT, UPDATE (user_id) ON public.account_assignments TO jd_visual_runtime;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.login_attempts TO jd_visual_runtime;
+
+-- The maintenance command reads the owner row, revokes credentials and appends
+-- an audit event. It reads only the event ID returned by the insert.
+GRANT SELECT, UPDATE (password_hash, version) ON public.users TO jd_visual_recovery;
+GRANT SELECT (user_id, revoked_at), UPDATE (revoked_at) ON public.sessions TO jd_visual_recovery;
+GRANT SELECT (user_id, used_at, revoked_at), UPDATE (revoked_at)
+    ON public.password_reset_tokens TO jd_visual_recovery;
+GRANT SELECT (attempt_key), DELETE ON public.login_attempts TO jd_visual_recovery;
+GRANT SELECT (owner_id, status), UPDATE (status, resolved_at)
+    ON public.owner_transfer_requests TO jd_visual_recovery;
+GRANT INSERT (request_id, store_id, user_id, operator_name, reason)
+    ON public.owner_recoveries TO jd_visual_recovery;
+GRANT INSERT (kind, request_id, store_id, project_id, actor_id, action, result,
+    object_type, object_id, object_version, error_code, attempt_no, charge_record_id, usage),
+    SELECT (id) ON public.events TO jd_visual_recovery;
+
+COMMIT;

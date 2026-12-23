@@ -70,3 +70,20 @@ $driver = @($py, '-X', 'utf8', '-B', '-m', 'scripts.testing.t31_runtime_acceptan
 | `health` | 停止 Worker 后把测试心跳推进至过期，再重启 Worker 验证就绪恢复。分别停止 S3Proxy 和 PostgreSQL，存活持续返回 200，就绪返回带诊断编号的 503，服务日志含同一个编号。 |
 
 进程重启采用 Windows 强制退出。心跳过期以临时数据库中的时间戳推进验证。此套件覆盖 S3 兼容接口和合成供应商，正式 MinIO 策略、站点 TLS、真实登录和费用对账另行验收。
+
+## 部署权限与入口验证
+
+`--deployment-roles` 创建独立的迁移、运行与恢复登录，子命令默认使用受限的运行登录。临时数据库的初始管理登录仅用于夹具建库、创建角色和配置 schema。验证使用同一份部署授权 SQL，检查建店、邀请、成员列表、审计、负责人密码恢复、心跳，以及运行和恢复角色的拒绝场景。带 `--legacy` 的演练在受限迁移角色下从旧表升级。 [部署说明](../../deploy/README.md)
+
+```powershell
+& $py -X utf8 -B $fixture --pg-bin $pg --deployment-roles -- $py -X utf8 -B -m scripts.testing.deployment_roles
+& $py -X utf8 -B $fixture --pg-bin $pg --deployment-roles --legacy -- $py -X utf8 -B -m scripts.testing.deployment_roles
+```
+
+使用 Windows 版 Nginx 和 OpenSSL 检查发布入口。将 `$nginx` 和 `$openssl` 指向可执行文件。夹具复用 Web 单元中的启动命令和 Nginx 配置模板，替换为回环端口和临时证书，验证 HTTP 重定向、HTTPS 代理、模型路由和前端资源。
+
+```powershell
+npm.cmd --prefix frontend ci --include=dev --no-audit --no-fund
+npm.cmd --prefix frontend run build
+& $py -X utf8 -B $fixture --pg-bin $pg --deployment-roles -- $py -X utf8 -B -m scripts.testing.deployment_proxy --nginx $nginx --openssl $openssl
+```

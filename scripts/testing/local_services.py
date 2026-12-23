@@ -16,6 +16,9 @@ import time
 
 LOOPBACK = "127.0.0.1"
 DATABASE = "jd_visual_qa"
+MIGRATION_ROLE = "jd_visual_migration"
+RUNTIME_ROLE = "jd_visual_runtime"
+RECOVERY_ROLE = "jd_visual_recovery"
 HERE = Path(__file__).resolve().parent
 LEGACY_KEY = "qa/legacy.txt"
 LEGACY_BODY = b"synthetic legacy asset\n"
@@ -118,8 +121,36 @@ def await_ready(process, name, probe):
     raise RuntimeError(f"{name} did not become ready within 30 seconds")
 
 
+def deployment_role_environment(env):
+    """Provision logins using the disposable cluster's bootstrap role."""
+    import psycopg2
+    from psycopg2 import sql
+
+    passwords = {role: secrets.token_hex(24) for role in (MIGRATION_ROLE, RUNTIME_ROLE, RECOVERY_ROLE)}
+    with closing(psycopg2.connect(
+        host=env["PGHOST"], port=env["PGPORT"], dbname=DATABASE,
+        user=env["PGUSER"], password=env["PGPASSWORD"], sslmode=env["PGSSLMODE"],
+    )) as connection, connection, connection.cursor() as cursor:
+        for role, password in passwords.items():
+            cursor.execute(sql.SQL("""
+                CREATE ROLE {} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %s
+            """).format(sql.Identifier(role)), (password,))
+            cursor.execute(sql.SQL("ALTER ROLE {} IN DATABASE {} SET search_path TO public, pg_temp")
+                           .format(sql.Identifier(role), sql.Identifier(DATABASE)))
+        cursor.execute(f"REVOKE ALL ON DATABASE {DATABASE} FROM PUBLIC")
+        cursor.execute("REVOKE ALL ON SCHEMA public FROM PUBLIC")
+        cursor.execute(f"GRANT CONNECT ON DATABASE {DATABASE} TO {MIGRATION_ROLE}, {RUNTIME_ROLE}, {RECOVERY_ROLE}")
+        cursor.execute(f"GRANT USAGE, CREATE ON SCHEMA public TO {MIGRATION_ROLE}")
+        cursor.execute(f"GRANT USAGE ON SCHEMA public TO {RUNTIME_ROLE}, {RECOVERY_ROLE}")
+    return dict(
+        env, PGUSER=RUNTIME_ROLE, PGPASSWORD=passwords[RUNTIME_ROLE],
+        JD_QA_MIGRATION_PASSWORD=passwords[MIGRATION_ROLE],
+        JD_QA_RECOVERY_PASSWORD=passwords[RECOVERY_ROLE],
+    )
+
+
 @contextmanager
-def postgres(pg_bin, root, env, legacy):
+def postgres(pg_bin, root, env, legacy, deployment_roles):
     data = root / "postgres"
     password_file = root / "initdb-password"
     password_file.write_text(env["PGPASSWORD"] + "\n", encoding="ascii")
@@ -145,12 +176,16 @@ def postgres(pg_bin, root, env, legacy):
     with service(command, env, root / "postgres.log", stop) as process:
         await_ready(process, "PostgreSQL", accepting_connections)
         checked_run([psql, "-X", "-d", "postgres", "-c", f"CREATE DATABASE {DATABASE}"], env)
+        child_env = deployment_role_environment(env) if deployment_roles else env
         if legacy:
+            seed_env = env
+            if deployment_roles:
+                seed_env = dict(child_env, PGUSER=MIGRATION_ROLE, PGPASSWORD=child_env["JD_QA_MIGRATION_PASSWORD"])
             for _ in range(2):
-                checked_run([psql, "-X", "-v", "ON_ERROR_STOP=1", "-f", HERE / "legacy_generation.sql"], env)
-        env["JD_QA_PG_CTL"] = str(pg_bin / "pg_ctl.exe")
+                checked_run([psql, "-X", "-v", "ON_ERROR_STOP=1", "-f", HERE / "legacy_generation.sql"], seed_env)
+        child_env["JD_QA_PG_CTL"] = str(pg_bin / "pg_ctl.exe")
         print(f"PostgreSQL ready on {LOOPBACK}:{env['PGPORT']} (PID {process.pid})", flush=True)
-        yield
+        yield child_env
 
 
 def s3_client(env, *, signed=True):
@@ -238,6 +273,8 @@ def main():
     parser.add_argument("--s3-jar", type=Path, help="S3Proxy jar-with-dependencies. Omit for PostgreSQL only")
     parser.add_argument("--java", type=Path, help="java.exe for S3Proxy (defaults to java on PATH)")
     parser.add_argument("--legacy", action="store_true", help="load the synthetic pre-migration schema twice")
+    parser.add_argument("--deployment-roles", action="store_true",
+                        help="run child commands as the runtime role and provision separate migration and recovery roles")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="command to run after --")
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -263,8 +300,8 @@ def main():
         try:
             env = isolated_environment(root)
             s3 = object_storage(java, jar, root, env, args.legacy) if jar else nullcontext()
-            with postgres(pg_bin, root, env, args.legacy), s3:
-                return subprocess.run(command, env=env).returncode
+            with postgres(pg_bin, root, env, args.legacy, args.deployment_roles) as child_env, s3:
+                return subprocess.run(command, env=env | child_env).returncode
         except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
             print(error, file=sys.stderr)
             for log in root.glob("*.log"):
