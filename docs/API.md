@@ -11,6 +11,7 @@
 | 方法及路径 | 已实现行为 |
 |---|---|
 | `GET /api/health`、`GET /api/session` | 探测生成服务及取得本机工作台令牌。离线原型可访问健康探测。 |
+| `GET /api/system/health` | 受运维探测令牌保护。返回数据库、迁移、Worker、队列和对象存储就绪状态。 |
 | `GET /api/models` | 获取服务商及模型能力目录，可传 `refresh=true` 刷新。 |
 | `GET /api/jobs`、`GET /api/jobs/{job_id}` | 查询最近任务或单个任务及关联产物。 |
 | `POST /api/jobs` | 提交生成或编辑。同幂等键同参数返回已有任务，异参返回 409。编辑需先上传或选择参考图。 |

@@ -2163,6 +2163,10 @@ tr:last-child td{border-bottom:0}
 <td>探测生成服务及取得本机工作台令牌。离线原型可访问健康探测。</td>
 </tr>
 <tr>
+<td><code>GET /api/system/health</code></td>
+<td>受运维探测令牌保护。返回数据库、迁移、Worker、队列和对象存储就绪状态。</td>
+</tr>
+<tr>
 <td><code>GET /api/models</code></td>
 <td>获取服务商及模型能力目录，可传 <code>refresh=true</code> 刷新。</td>
 </tr>
@@ -2735,7 +2739,13 @@ tr:last-child td{border-bottom:0}
 <h2 id="chapter-17">17. 历史资料</h2>
 <p>早期需求访谈、六份专题报告及交叉评审可在<a href="https://github.com/pledgelee/jd-visual-agent/blob/6652275fda9385f9bd781241315bcb313c9ddec9/docs/archive/README.md">初始化提交的历史资料索引</a>中查阅。执行规则以第 16 节和<a href="adr/README.md">负责人决策记录</a>为准。</p><h2 id="doc-progress">开发进度</h2>
 <p>2026-12-23 核对 GitHub 时，32 张 V1 工单均开放，已登记 41 条依赖。<a href="https://github.com/pledgelee/jd-visual-agent/issues/1">#1 · T-31</a> 和 <a href="https://github.com/pledgelee/jd-visual-agent/issues/2">#2 · T-26</a> 无前置依赖。当前状态以 <a href="https://github.com/pledgelee/jd-visual-agent/issues">GitHub Issues</a> 为准。工单号与 T 编号、直接依赖的对应关系见<a href="engineering/issues.md">工单索引</a>。</p>
-<p>项目已完成初始化、开发规范定稿、七步原型和本机生图工作台验证。已有 15 项应用测试、9 项 Windows 连接工具测试通过的离线基线。正式部署、独立进程恢复和三色商品首测仍待验收。</p>
+<p>项目已完成初始化、开发规范定稿、七步原型和本机生图工作台验证。基线的 15 项应用测试和 9 项 Windows 连接工具测试通过。正式部署和三色商品首测仍待验收。</p>
+<h3>M0 隔离验收进展</h3>
+<ul>
+<li><strong><a href="#t-31">T-31</a></strong>　迁移 <code>0001</code> 至 <code>0004</code> 在空库和合成旧库通过。隔离进程联调用真实 PostgreSQL、S3Proxy 和模拟供应商分别重启 Web 与 Worker，验证原任务、远程编号和产物只提交、保存一次。恢复所需缓存丢失时保留待核对，异步任务沿原编号轮询。Web、Worker、存储和数据库故障恢复场景见<a href="../scripts/testing/README.md#t-31-进程联调">本机联调记录</a>。</li>
+<li><strong><a href="#t-26">T-26</a></strong>　事务审计和内部事件查询已实现。隔离数据库验证业务回滚、脱敏、店铺与项目范围、查询筛选及导出重认证守卫。正式账号的查询与导出联动由 <a href="#t-02">T-02</a>、<a href="#t-03">T-03</a> 接入，费用关联和内外文件交付随对应工单验证。</li>
+<li><strong>验收边界</strong>　本轮隔离应用测试 53 项通过。S3Proxy 覆盖签名读写和匿名访问拒绝，正式 MinIO 桶策略、服务器 TLS、实际备份恢复和真实供应商费用仍待现场验收。<a href="#ac-35">AC-35</a> 已覆盖隔离故障降级。<a href="#ac-43">AC-43</a> 的独立进程恢复已验证，双浏览器真实账号场景待账号和权限联调。</li>
+</ul>
 
 <h2 id="current">2.2 当前实现与复用</h2>
 <div class="table-wrap" tabindex="0"><table>

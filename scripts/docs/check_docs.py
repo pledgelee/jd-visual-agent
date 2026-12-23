@@ -34,6 +34,7 @@ class PageLinks(HTMLParser):
 
 def verify_links():
     files = [ROOT / name for name in ("README.md", "AGENTS.md", "GLOSSARY.md")]
+    files.extend((ROOT / "scripts/testing").glob("*.md"))
     files.extend(DOCS.rglob("*.md"))
     files.extend(DOCS.rglob("*.html"))
     targets, links = {}, {}
