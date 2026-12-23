@@ -4,6 +4,7 @@ import os
 import tempfile
 import threading
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
@@ -55,6 +56,24 @@ class FilePrototypeHealthTests(unittest.TestCase):
         self.assertEqual(self.client.get("/generation-static/generation.js").status_code, 200)
         self.assertEqual(self.client.get("/generation-static/generation.css").status_code, 200)
         self.assertEqual(self.client.get("/generation-static/generation.html").status_code, 404)
+
+    def test_account_entry_only_serves_the_vite_build(self):
+        self.assertEqual(self.client.get("/").content, (ROOT / "docs/京东新品视觉智能体-V1产品原型.html").read_bytes())
+        self.assertEqual(self.client.get("/generation").content, (ROOT / "frontend/generation.html").read_bytes())
+        with tempfile.TemporaryDirectory() as directory, patch("backend.app.ROOT", Path(directory)):
+            frontend = Path(directory) / "frontend"
+            (frontend / "dist/assets").mkdir(parents=True)
+            (frontend / "index.html").write_text("source")
+            (frontend / "dist/index.html").write_text("built")
+            (frontend / "dist/assets/bundle.js").write_text("bundle")
+            client = TestClient(create_app())
+            try:
+                self.assertEqual(client.get("/app").text, "built")
+                self.assertEqual(client.get("/app/").text, "built")
+                self.assertEqual(client.get("/app/assets/bundle.js").text, "bundle")
+                self.assertEqual(client.get("/app/src/main.tsx").status_code, 404)
+            finally:
+                client.close()
 
 
 class ServerAccessTests(unittest.TestCase):

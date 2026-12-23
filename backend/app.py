@@ -11,6 +11,7 @@ import uuid
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 import psycopg2
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -291,6 +292,19 @@ def create_app() -> FastAPI:
     @app.get("/")
     def prototype():
         return FileResponse(ROOT / "docs/京东新品视觉智能体-V1产品原型.html")
+
+    frontend_build = ROOT / "frontend/dist"
+
+    @app.get("/app", include_in_schema=False)
+    @app.get("/app/", include_in_schema=False)
+    def account_app():
+        index = frontend_build / "index.html"
+        if not index.is_file():
+            raise HTTPException(503, "账号页面尚未构建，请联系管理员")
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
+
+    if (frontend_build / "assets").is_dir():
+        app.mount("/app/assets", StaticFiles(directory=frontend_build / "assets"))
 
     @app.get("/generation")
     def generation():
