@@ -9,7 +9,7 @@ import psycopg2
 from psycopg2.extras import Json, RealDictCursor
 
 from backend.events import (
-    ErrorCode, EventContext, JobPhase, JobStatus, SystemComponent, append_job_event, append_system_error,
+    ErrorCode, EventContext, JobPhase, JobStatus, SystemComponent, append_legacy_generation_event, append_system_error,
 )
 
 from backend.migrations import SchemaMismatch, check_schema
@@ -172,10 +172,8 @@ class Store:
             changed = cursor.fetchone()
             if changed:
                 for observed in observations:
-                    self._append_generation_event(
-                        connection, changed, observed, usage=usage if observed == JobPhase.RESPONDED else None,
-                    )
-                self._append_generation_event(connection, changed, phase, error_code=error_code, usage=usage)
+                    self._append_generation_event(connection, changed, observed)
+                self._append_generation_event(connection, changed, phase, error_code=error_code)
             return changed is not None
 
     def renew(self, job_id: str, worker_id: str) -> bool:
@@ -225,16 +223,15 @@ class Store:
             self._append_generation_event(connection, row, JobPhase.PREPARED)
 
     @staticmethod
-    def _append_generation_event(connection, row, phase, *, error_code=None, usage=None):
+    def _append_generation_event(connection, row, phase, *, error_code=None):
         try:
             job_id = uuid.UUID(row["id"])
         except ValueError:
             # Pre-migration imports may have non-UUID IDs. Preserve those records unchanged.
             return
-        context = EventContext(uuid.UUID(str(row["event_request_id"])))
-        append_job_event(
-            connection, context, job_id, phase, JobStatus(row["status"]),
-            attempt_no=1, error_code=error_code, usage=usage,
+        append_legacy_generation_event(
+            connection, uuid.UUID(str(row["event_request_id"])), job_id,
+            phase, JobStatus(row["status"]), error_code=error_code,
         )
 
     def record_system_error(self, context: EventContext, component: SystemComponent, code: ErrorCode):

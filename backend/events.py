@@ -191,12 +191,26 @@ def append_system_error(
     )
 
 
+def append_legacy_generation_event(
+    connection, request_id: UUID, job_id: UUID, phase: JobPhase, status: JobStatus, *,
+    error_code: ErrorCode | None = None,
+) -> int:
+    """Record a workbench job against its original UUIDs in the internal partition."""
+    return _append(
+        connection, EventContext(request_id), "legacy_generation",
+        _code(JobPhase, phase), _code(JobStatus, status),
+        object_type=ObjectType.JOB, object_id=job_id, error_code=error_code,
+    )
+
+
 def _append(
     connection, context, kind, action, result, *, object_type, object_id,
     object_version=None, error_code=None, attempt_no=None, charge_record_id=None, usage=None,
 ):
     if connection.autocommit:
         raise ValueError("event writes require a transaction")
+    if kind in ("audit", "job") and context.store_id is None:
+        raise ValueError("formal events require store_id")
     with connection.cursor() as cursor:
         cursor.execute("""
             INSERT INTO events (kind, request_id, store_id, project_id, actor_id, action, result,

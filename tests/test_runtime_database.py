@@ -189,7 +189,7 @@ class RuntimeDatabaseTests(unittest.TestCase):
         self.assertTrue(self.store.recover_job(job["id"]))
         with self.store.database() as connection, connection.cursor() as cursor:
             cursor.execute(
-                "SELECT request_id::text, action, result FROM job_events WHERE object_id=%s ORDER BY id",
+                "SELECT request_id::text, action, result FROM legacy_generation_events WHERE object_id=%s ORDER BY id",
                 (job["id"],),
             )
             self.assertEqual(cursor.fetchall(), [
@@ -199,7 +199,7 @@ class RuntimeDatabaseTests(unittest.TestCase):
                 (str(initial_id), "recovered", "queued"),
             ])
 
-    def test_worker_records_submission_and_poll_on_the_same_attempt(self):
+    def test_worker_records_submission_and_poll_on_the_same_request(self):
         with self.store.database() as connection, connection.cursor() as cursor:
             migrate(cursor)
         request_id = uuid.uuid4()
@@ -235,11 +235,11 @@ class RuntimeDatabaseTests(unittest.TestCase):
         self.assertEqual(polls, ["original-task"])
         with self.store.database() as connection, connection.cursor() as cursor:
             cursor.execute(
-                "SELECT request_id::text, action, attempt_no FROM job_events WHERE object_id=%s ORDER BY id",
+                "SELECT request_id::text, action FROM legacy_generation_events WHERE object_id=%s ORDER BY id",
                 (job["id"],),
             )
             events = cursor.fetchall()
-        self.assertEqual({(event[0], event[2]) for event in events}, {(str(request_id), 1)})
+        self.assertEqual({event[0] for event in events}, {str(request_id)})
         actions = [event[1] for event in events]
         self.assertEqual(actions.count("prepared"), 1)
         self.assertEqual(actions.count("submitted"), 1)
