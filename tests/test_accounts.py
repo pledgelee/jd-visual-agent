@@ -226,6 +226,102 @@ class Accounts(unittest.TestCase):
         self.assertEqual(dict(roles)["Alice"], "operator")
         self.assertEqual(owner.get("/api/auth/session").status_code, 401)
 
+    def test_permissions_and_session_bound_csrf_fail_with_actor_and_safe_code(self):
+        owner = self.owner()
+        uid, token = self.invite(owner, "operator")
+        operator = self.activate(token)
+        self.login(operator, "operator", "member-password")
+        for path in ("/api/jobs", "/api/audit-events", "/api/members"):
+            self.assertEqual(operator.get(path).status_code, 403)
+        new = {"username": "other", "display_name": "private name", "token": secrets.token_hex(32)}
+        response = operator.post("/api/members", json=new)
+        self.assertEqual(response.status_code, 403)
+        bad = owner.post("/api/members", json=new, headers={"X-JD-Session": operator.headers["X-JD-Session"]})
+        self.assertEqual(bad.status_code, 403)
+        self.assertEqual(self.query("SELECT actor_id,error_code FROM audit_events WHERE result='denied' ORDER BY id"),
+                         [(uid, "access_denied"), (owner.get("/api/auth/session").json()["user"]["id"], "csrf_invalid")])
+        self.assertEqual(len(owner.get("/api/members").json()["members"]), 2)
+        for secret in (new["token"], new["display_name"], "member-password"):
+            self.assertNotIn(secret, str(self.query("SELECT * FROM audit_events")))
+        invalid = owner.post("/api/members/bad-id/reset-password", json={"expected_version": 2, "token": new["token"]})
+        self.assertEqual(invalid.status_code, 422)
+        self.assertNotIn(new["token"], invalid.text)
+
+    def test_invitation_expiry_revocation_duplicate_and_no_account_change_on_audit_failure(self):
+        owner = self.owner()
+        uid, token = self.invite(owner, "bob")
+        duplicate = owner.post("/api/members", json={
+            "username": " BOB ", "display_name": "重名", "token": secrets.token_hex(32),
+        })
+        self.assertEqual(duplicate.status_code, 409)
+        self.query("UPDATE invitations SET expires_at=now()-interval '1 second' WHERE user_id=%s", uid)
+        expired = self.client().post("/api/invitations/accept",
+                                     json={"token": token, "password": "invitation-password"})
+        self.assertEqual(expired.status_code, 410)
+        reissued = secrets.token_hex(32)
+        again = owner.post(f"/api/members/{uid}/invite", json={"expected_version": 1, "token": reissued})
+        self.assertEqual(again.status_code, 200, again.text)
+        revoked = owner.post(f"/api/members/{uid}/revoke-invitation", json={"expected_version": 1})
+        self.assertEqual(revoked.status_code, 200, revoked.text)
+        refused = self.client().post("/api/invitations/accept",
+                                     json={"token": reissued, "password": "invitation-password"})
+        self.assertEqual(refused.status_code, 410)
+        self.query("""CREATE FUNCTION fail_account_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN IF NEW.action='invitation_created' THEN RAISE EXCEPTION 'synthetic audit failure'; END IF;
+            RETURN NEW; END $$;
+            CREATE TRIGGER fail_account_audit BEFORE INSERT ON audit_events
+            FOR EACH ROW EXECUTE FUNCTION fail_account_audit();""")
+        with self.assertLogs("jdvisual.web", "WARNING") as log:
+            failed = owner.post("/api/members", json={
+                "username": "rollback", "display_name": "not persisted", "token": secrets.token_hex(32),
+            })
+        self.assertEqual(failed.status_code, 503)
+        self.assertNotIn("synthetic audit failure", failed.text + str(log.output))
+        self.assertEqual(self.query("SELECT count(*) FROM users WHERE username_key='rollback'"), [(0,)])
+        self.assertEqual(self.query("SELECT count(*) FROM audit_events WHERE action='invitation_created' AND result='succeeded'"), [(1,)])
+
+    def test_revoke_other_session_change_password_and_logout(self):
+        owner = self.owner()
+        other = self.client()
+        self.login(other, "alice")
+        entries = owner.get("/api/auth/sessions")
+        self.assertEqual(entries.status_code, 200, entries.text)
+        sessions = entries.json()["sessions"]
+        self.assertEqual(len(sessions), 2)
+        other_id = next(row["id"] for row in sessions if not row["current"])
+        response = owner.post(f"/api/auth/sessions/{other_id}/revoke", json={})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(other.get("/api/auth/session").status_code, 401)
+        other = self.client()
+        self.login(other, "alice")
+        changed = owner.post("/api/auth/change-password",
+                             json={"current_password": PASSWORD, "password": "updated-owner-password"})
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.assertEqual(owner.get("/api/auth/session").status_code, 401)
+        self.assertEqual(other.get("/api/auth/session").status_code, 401)
+        fresh = self.client()
+        self.login(fresh, "alice", "updated-owner-password")
+        self.assertEqual(fresh.post("/api/auth/logout", json={}).status_code, 200)
+        self.assertEqual(fresh.get("/api/auth/session").status_code, 401)
+
+    def test_invalid_reset_expiry_revoke_and_reissue(self):
+        owner = self.owner()
+        uid, token = self.invite(owner, "bob")
+        self.activate(token)
+        code = secrets.token_hex(32)
+        issued = owner.post(f"/api/members/{uid}/reset-password", json={"expected_version": 2, "token": code})
+        self.assertEqual(issued.status_code, 200, issued.text)
+        self.query("UPDATE password_reset_tokens SET expires_at=now()-interval '1 second' WHERE user_id=%s", uid)
+        expired = self.client().post("/api/auth/reset-password", json={"token": code, "password": "updated-password"})
+        self.assertEqual(expired.status_code, 410)
+        code = secrets.token_hex(32)
+        issued = owner.post(f"/api/members/{uid}/reset-password", json={"expected_version": 2, "token": code})
+        self.assertEqual(issued.status_code, 200, issued.text)
+        revoked = owner.post(f"/api/members/{uid}/revoke-reset", json={"expected_version": 2})
+        self.assertEqual(revoked.status_code, 200, revoked.text)
+        refused = self.client().post("/api/auth/reset-password", json={"token": code, "password": "updated-password"})
+        self.assertEqual(refused.status_code, 410)
+
     def test_only_one_concurrent_setup_creates_an_active_owner(self):
         clients = [self.client(), self.client()]
         with ThreadPoolExecutor(2) as workers:

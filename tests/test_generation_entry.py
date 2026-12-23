@@ -63,7 +63,7 @@ class ServerAccessTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "outside static"):
                 create_app()
 
-    def test_site_requires_its_own_credentials_and_keeps_workbench_token_across_restart(self):
+    def test_shared_workbench_credentials_no_longer_issue_server_sessions(self):
         environment = {
             "JD_RUNTIME_MODE": "server",
             "JD_PUBLIC_ORIGIN": "https://workbench.example.test",
@@ -80,11 +80,8 @@ class ServerAccessTests(unittest.TestCase):
                 self.assertEqual(client.get("/api/health").status_code, 200)
                 self.assertEqual(client.get("/api/assets/4c1b44dc-0960-4f12-8e0d-ece8e5c25de6").status_code, 401)
                 session = client.get("/api/session", auth=auth)
-                self.assertEqual(session.status_code, 200)
-            with TestClient(create_app(), base_url=origin) as client:
-                restored = client.get("/api/session", auth=auth)
-                self.assertEqual(restored.status_code, 200)
-                self.assertEqual(restored.json(), session.json())
+                self.assertEqual(session.status_code, 401)
+                self.assertNotIn("fixed-workbench-token", session.text)
 
     def test_shared_server_credentials_cannot_authorize_a_network_model_call(self):
         environment = {
@@ -108,7 +105,7 @@ class ServerAccessTests(unittest.TestCase):
                 json={"provider_id": "test-network", "model": "test", "prompt": "test",
                       "idempotency_key": "4c1b44dc-0960-4f12-8e0d-ece8e5c25de6"},
             )
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 401)
         model.assert_not_called()
 
 
