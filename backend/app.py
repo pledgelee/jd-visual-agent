@@ -1,4 +1,3 @@
-import base64
 from contextlib import asynccontextmanager
 import hashlib
 import json
@@ -17,7 +16,7 @@ import psycopg2
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.concurrency import run_in_threadpool
 
-from backend.account_routes import create_accounts_router
+from backend.account_routes import authorize_export, create_accounts_router, csrf_token as session_csrf, valid_write
 from backend.accounts import Accounts
 from backend.event_routes import create_events_router, request_id_for
 from backend.events import ErrorCode, EventContext, SystemComponent
@@ -64,20 +63,14 @@ def create_app() -> FastAPI:
     csrf_token = secrets.token_urlsafe(32)
     allowed_hosts = ["127.0.0.1", "localhost", "testserver"]
     public_origin = ""
-    workbench_auth = b""
     if server:
         public_origin = os.environ.get("JD_PUBLIC_ORIGIN", "").rstrip("/")
         origin = urlsplit(public_origin)
         if origin.scheme != "https" or not origin.hostname or origin.path or origin.query or origin.fragment or origin.username is not None:
             raise ValueError("JD_PUBLIC_ORIGIN must be the site's HTTPS origin")
         allowed_hosts = [origin.hostname]
-        username = os.environ.get("JD_WORKBENCH_USERNAME", "")
-        password = os.environ.get("JD_WORKBENCH_PASSWORD", "")
-        csrf_token = os.environ.get("JD_SESSION_TOKEN", "")
         if not health_token:
-            raise ValueError("Set the health token")
-        if username and ":" not in username and password:
-            workbench_auth = base64.b64encode(f"{username}:{password}".encode("utf-8"))
+            raise ValueError("Set JD_HEALTH_TOKEN")
     schema_checked = False
 
     def require_schema():
@@ -130,42 +123,48 @@ def create_app() -> FastAPI:
         logger.warning("Database schema not ready request_id=%s", incident)
         return JSONResponse({"detail": "任务库未就绪，请检查迁移状态", "request_id": incident}, status_code=503)
 
+    def current_access(request: Request):
+        cookie = request.cookies.get("jd_session")
+        if not cookie:
+            return None
+        with store.database() as connection:
+            accounts = Accounts(connection, request_id_for(request))
+            if accounts.authenticate(cookie):
+                return accounts.access()
+
     @app.middleware("http")
     async def local_access(request: Request, call_next):
         request_id = diagnostic_id(request)
-        account_endpoint = (request.url.path == "/api/setup" or request.url.path.startswith("/api/auth/")
-                            or request.url.path.startswith("/api/invitations/"))
-        account_write = account_endpoint and request.method not in ("GET", "HEAD", "OPTIONS")
+        path = request.url.path
+        write = request.method not in ("GET", "HEAD", "OPTIONS")
         origin = request.headers.get("origin")
         own_origin = public_origin or str(request.base_url).rstrip("/")
-        live = request.url.path == "/api/health" and request.method in ("GET", "HEAD", "OPTIONS")
-        diagnostics = request.url.path == "/api/system/health" and request.method in ("GET", "HEAD")
-        file_health_check = not server and live and origin == "null"
-        if origin and origin != own_origin and not file_health_check and not account_write:
-            return JSONResponse({"detail": "请从工作台站点访问该接口"}, status_code=403)
-        legacy_workbench = server and request.url.path.startswith(("/api/jobs", "/api/assets", "/api/models")) and has_credentials(request, "basic", workbench_auth)
-        if server and not live and not diagnostics and not account_endpoint and request.url.path != "/api/session" and not legacy_workbench:
-            if not request.cookies.get("jd_session") and not legacy_workbench:
-                return JSONResponse({"code": "login_required", "message": "请先登录",
-                    "request_id": request_id, "blockers": []}, status_code=401)
-            with store.database() as connection:
-                accounts = Accounts(connection, request_id_for(request))
-                if not accounts.authenticate(request.cookies.get("jd_session")):
-                    if not legacy_workbench:
-                        return JSONResponse({"code": "login_required", "message": "请先登录",
-                            "request_id": request_id, "blockers": []}, status_code=401)
-                else:
-                    request.state.event_access = accounts.access()
-                    if request.method not in ("GET", "HEAD", "OPTIONS"):
-                        from backend.account_routes import valid_write
-                        if not valid_write(request):
-                            return JSONResponse({"code": "csrf_invalid", "message": "请刷新页面后重试",
-                                "request_id": request_id, "blockers": []}, status_code=403)
-        if request.method not in ("GET", "HEAD", "OPTIONS") and not account_write and not server:
+        file_health_check = not server and path == "/api/health" and not write and origin == "null"
+        workbench = path.startswith(("/api/jobs", "/api/assets", "/api/models", "/api/session",
+                                     "/generation")) and not path.endswith("/events")
+        response = None
+        if not write and origin and origin != own_origin and not file_health_check:
+            response = JSONResponse({"detail": "请从工作台站点访问该接口"}, status_code=403)
+        elif server and workbench:
+            try:
+                access = await run_in_threadpool(current_access, request)
+                if not access:
+                    raise HTTPException(401, "请先登录")
+                if access.role != "owner":
+                    raise HTTPException(403, "当前账号无权访问独立工作台")
+                if write and not valid_write(request):
+                    raise HTTPException(403, "请刷新页面后重试")
+            except HTTPException as error:
+                response = JSONResponse({"detail": error.detail, "request_id": request_id},
+                                        status_code=error.status_code)
+            except psycopg2.Error as error:
+                response = await database_unavailable(request, error)
+        elif not server and workbench and write:
             supplied = request.headers.get("x-jd-session", "")
-            if not secrets.compare_digest(supplied.encode("utf-8"), csrf_token.encode("utf-8")):
-                return JSONResponse({"detail": "会话已更新，请刷新工作台"}, status_code=403)
-        response = Response(status_code=204) if file_health_check and request.method == "OPTIONS" else await call_next(request)
+            if (origin and origin != own_origin) or not secrets.compare_digest(supplied.encode(), csrf_token.encode()):
+                response = JSONResponse({"detail": "会话已更新，请刷新工作台"}, status_code=403)
+        if response is None:
+            response = Response(status_code=204) if file_health_check and request.method == "OPTIONS" else await call_next(request)
         if file_health_check:
             response.headers["Access-Control-Allow-Origin"] = "null"
             response.headers["Access-Control-Allow-Methods"] = "GET, OPTIONS"
@@ -215,18 +214,7 @@ def create_app() -> FastAPI:
 
     @app.get("/api/session")
     def session(request: Request):
-        if server:
-            if not request.cookies.get("jd_session") and has_credentials(request, "basic", workbench_auth):
-                return {"token": os.environ.get("JD_SESSION_TOKEN", "")}
-            with store.database() as connection:
-                accounts = Accounts(connection, request_id_for(request))
-                if not accounts.authenticate(request.cookies.get("jd_session")):
-                    if has_credentials(request, "basic", workbench_auth):
-                        return {"token": os.environ.get("JD_SESSION_TOKEN", "")}
-                    raise HTTPException(401, "请先登录")
-                from backend.account_routes import csrf_token as session_csrf
-                return {"token": session_csrf(request.cookies["jd_session"])}
-        return {"token": csrf_token}
+        return {"token": session_csrf(request.cookies["jd_session"]) if server else csrf_token}
 
     @app.get("/api/models")
     def models(refresh: bool = False):
@@ -352,15 +340,8 @@ def create_app() -> FastAPI:
         return FileResponse(ROOT / "frontend/generation.css")
 
     app.include_router(create_accounts_router(store.database))
-    def current_access(request: Request):
-        return getattr(request.state, "event_access", None)
-
-    def verify_export_csrf(request: Request):
-        from backend.account_routes import valid_write
-        return valid_write(request)
-
     app.include_router(create_events_router(store.database, current_access=current_access,
-                       verify_export_csrf=verify_export_csrf))
+                                            verify_export_csrf=valid_write, authorize_export=authorize_export))
     return app
 
 

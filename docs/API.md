@@ -158,6 +158,33 @@
 
 假设项目已用 2 轮，负责人批准再改 1 轮、仅限雾灰场景图、最多调用 1 次出 1 张。批准后可用 1 轮。提交成功后写入第 3 轮并耗尽额度。刷新重放同一请求返回第 3 轮记录。若改为两张，校验失败且不扣轮次。
 
+<a id="account-lifecycle"></a>
+
+### 账号生命周期（T-02）
+
+首次访问先调用 `GET /api/setup`，浏览器会收到短期 HttpOnly Cookie 和 `csrf_token`。所有账号写请求携带同源 `Origin`、`X-JD-Session`（值为 `csrf_token`）和 JSON 正文。登录成功后使用返回的新令牌。退出或会话失效后重新获取。服务器按 `jd_session` Cookie 的摘要查询 PostgreSQL，最长 7 天，12 小时无操作失效。Cookie 使用 SameSite=Strict，在 HTTPS 下设置 Secure。
+
+| 方法与路径 | 请求正文 | 成功响应 |
+|---|---|---|
+| `GET /api/setup` | 无 | `{initialized,csrf_token}` |
+| `POST /api/setup` | `{setup_code,store_name,username,display_name,password}` | `{ok:true}` |
+| `POST /api/auth/login` | `{username,password}` | `{user,store,pending_transfer,csrf_token}` |
+| `GET /api/auth/session` | 无 | `{user,store,pending_transfer,csrf_token}` |
+| `POST /api/invitations/accept` | `{token,password}` | `{ok:true}` |
+| `POST /api/auth/reset-password` | `{token,password}` | `{ok:true}` |
+| `POST /api/auth/logout`、`POST /api/auth/change-password`、`POST /api/auth/reauthenticate` | `{}`，改密 `{current_password,password}`，重认证 `{password}` | `{ok:true}` |
+| `GET /api/auth/sessions`、`POST /api/auth/sessions/{session_id}/revoke` | 撤销正文 `{}` | `{sessions:[{id,current,created_at,last_seen_at,expires_at}]}` 或 `{ok:true}` |
+| `GET /api/members` | 无 | `{members:[user],pending_transfer}` |
+| `POST /api/members` | `{username,display_name,token}` | `{member:user}` |
+| `POST /api/members/{member_id}/invite`、`POST /api/members/{member_id}/reset-password` | `{expected_version,token}` | `{member:user}` |
+| `POST /api/members/{member_id}/revoke-invitation`、`POST /api/members/{member_id}/revoke-reset`、`POST /api/members/{member_id}/disable`、`POST /api/members/{member_id}/enable` | `{expected_version}` | `{member:user}` |
+| `GET /api/members/{member_id}/impact` | 无 | `{assignments:[{id,kind}]}` |
+| `POST /api/members/{member_id}/reassign` | `{expected_version,target_id}` | `{member:user}` |
+| `POST /api/owner-transfers` | `{target_id,expected_version}` | `{transfer:{id,owner_id,target_id}}` |
+| `POST /api/owner-transfers/{transfer_id}/accept`、`POST /api/owner-transfers/{transfer_id}/cancel` | `{}` | `{ok:true}` |
+
+用户摘要含 `id`、`username`、`display_name`、`role`、`status`、`version`。密码长度为 8–128。登录名去除首尾空白，按 Unicode casefold 转换后在店内唯一。登录、改密和重认证共享失败计数，15 分钟内失败 5 次后返回 429。初始化码由部署时的 `JD_SETUP_CODE` 提供。负责人的浏览器用安全随机数生成 32 字节邀请码或重置码，以 64 位十六进制传入并线下交付，分别在 72 小时和 30 分钟后过期。服务端不回传密码或一次性凭证。改密、兑换重置码、停用和角色变更均撤销受影响的旧会话。未完成指派须先转交。停用、移交和审计导出要求最近 15 分钟内通过密码验证。
+
 <a id="contracts"></a>
 
 ## 20.9 开发任务与关键接口对照

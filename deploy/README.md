@@ -11,7 +11,9 @@
 
 `GET /api/health` 只返回活跃状态和服务身份，可用于探活。`GET /api/system/health` 需要 `Authorization: Bearer <JD_HEALTH_TOKEN>`，就绪返回 200，降级返回 503，并提供 PostgreSQL、迁移版本、MinIO、最近心跳、队列及最近任务错误的状态和诊断编号。MinIO 探测为受限账号执行的 HeadBucket。Worker 心跳超过 90 秒即失效，忙碌期间随任务续租刷新。
 
-阶段性工作台经 HTTPS HTTP Basic 保护。部署时从独立受控配置注入工作台密码、`JD_SESSION_TOKEN` 与运维探测令牌。浏览器通过 `/api/session` 取得工作台写请求所需的 `X-JD-Session`。服务端运行模式仅接受测试适配器的新任务，联网模型的新提交需等 T-27 费用授权接入。历史已提交任务仍沿原上游编号查询或从原响应恢复保存。
+团队通过 HTTPS 登录。运维用密码管理器生成 32 字节随机初始化码，通过受控配置注入 `JD_SETUP_CODE`，单独交给负责人。未配置或初始化完成后无法建店。初始化成功后可移除该配置。浏览器写请求使用与 HttpOnly Cookie 绑定的 `X-JD-Session`。正式模式下只有负责人能访问独立工作台。服务端仅接受模拟适配器的新任务，联网模型的新提交仍待 T-27 费用授权接入。历史已提交任务沿原上游编号查询或从原响应恢复保存。
+
+负责人遗忘密码时，授权运维在受控主机终端执行 `.venv/bin/python -m ops.recover_owner --operator 运维标识 --reason forgotten_password`，按提示输入两次新密码。安全事件可选 `security_incident`。仅为主机恢复角色授予 `owner_recoveries` 插入权限，应用角色无需此权限。恢复操作记录数据库角色、运维标识、原因和请求编号，同时撤销会话及未完成的移交。
 
 本机可继续从 [Windows 启动器](../ops/start_generation.py) 使用受限隧道。它先执行同一迁移程序，再以本地工作台模式启动 Web 和同进程 Worker。本机历史单桶模式只适合可公开的开发素材。配置独立私有桶后，写入失败会返回可重试的错误。正式环境的写请求和新任务始终使用私有桶。
 

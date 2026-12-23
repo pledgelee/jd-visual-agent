@@ -44,7 +44,7 @@ class Accounts:
         self.actor = None
         self.target = None
         self.new_cookie = None
-        self.cookie = None
+        self.clear_cookie = False
         self.store_id = self.one("SELECT store_id FROM account_instance" + (" FOR UPDATE" if lock else ""))["store_id"]
 
     def one(self, statement, *args):
@@ -58,7 +58,7 @@ class Accounts:
 
     def audit(self, action, refusal=None):
         target = self.target or self.actor
-        error = ErrorCode.ACCESS_DENIED if refusal else None
+        error = ErrorCode(refusal.code) if refusal else None
         append_audit_event(
             self.connection,
             EventContext(self.request_id, store_id=UUID(self.store_id),
@@ -96,19 +96,25 @@ class Accounts:
             """, digest(cookie), self.store_id)
         return self.actor
 
+    def require_session(self, cookie):
+        if not self.authenticate(cookie):
+            raise Refused(401, "login_required", "请先登录")
+
     def access(self):
         return EventAccess(user_id=UUID(self.actor["id"]), store_id=UUID(self.store_id),
                            role=self.actor["role"], reauthenticated=self.actor["recent"])
 
-    def identity(self):
-        pending = self.one("""SELECT id,owner_id,target_id FROM owner_transfer_requests
-            WHERE store_id=%s AND status='pending' AND target_id=%s""",
-            self.store_id, self.actor["id"]) if self.actor else None
-        return {"user": summary(self.actor), "store": self.one("SELECT id,name FROM stores WHERE id=%s", self.store_id),
-                "pending_transfer": pending}
+    def pending_transfer(self):
+        return self.one("""SELECT id,owner_id,target_id FROM owner_transfer_requests
+            WHERE store_id=%s AND status='pending' AND (target_id=%s OR owner_id=%s)""",
+            self.store_id, self.actor["id"], self.actor["id"])
 
-    def login(self, data):
-        attempt_key = sha256(data.username.strip().casefold().encode()).digest()
+    def identity(self):
+        return {"user": summary(self.actor), "store": self.one("SELECT id,name FROM stores WHERE id=%s", self.store_id),
+                "pending_transfer": self.pending_transfer()}
+
+    def verify_password(self, username_key, password, user):
+        attempt_key = digest(username_key)
         self.execute("""INSERT INTO login_attempts(attempt_key,attempts,window_at) VALUES (%s,0,now())
             ON CONFLICT(attempt_key) DO UPDATE SET attempts=CASE
                 WHEN login_attempts.window_at<now()-interval '15 minutes' THEN 0 ELSE login_attempts.attempts END,
@@ -117,12 +123,15 @@ class Accounts:
         row = self.one("SELECT attempts FROM login_attempts WHERE attempt_key=%s FOR UPDATE", attempt_key)
         if row["attempts"] >= 5:
             raise Refused(429, "login_rate_limited", "登录尝试过多，请稍后重试")
-        user = self.one("SELECT * FROM users WHERE store_id=%s AND username_key=%s FOR UPDATE",
-                        self.store_id, data.username.casefold())
-        if not matches(data.password, user and user["password_hash"]) or not user or user["status"] != "active":
+        if not matches(password, user and user["password_hash"]) or not user or user["status"] != "active":
             self.execute("UPDATE login_attempts SET attempts=attempts+1 WHERE attempt_key=%s", attempt_key)
             raise Refused(401, "invalid_credentials", "账号或密码无效")
         self.execute("DELETE FROM login_attempts WHERE attempt_key=%s", attempt_key)
+
+    def login(self, data):
+        key = data.username.casefold()
+        user = self.one("SELECT * FROM users WHERE store_id=%s AND username_key=%s FOR UPDATE", self.store_id, key)
+        self.verify_password(key, data.password, user)
         self.actor = user
         self.new_cookie = secrets.token_urlsafe(32)
         self.execute("INSERT INTO sessions(store_id,user_id,token_hash) VALUES (%s,%s,%s)",
@@ -130,14 +139,40 @@ class Accounts:
         return self.identity()
 
     def require_owner(self):
-        self.authenticate(self.cookie)
         if not self.actor or self.actor["role"] != "owner":
             raise Refused(403, "access_denied", "仅负责人可执行此操作")
+
+    def require_recent(self):
+        if not self.actor["recent"]:
+            raise Refused(403, "reauthentication_required", "请先重新输入密码")
+
+    def operator(self, user_id, expected_version, status):
+        self.require_owner()
+        self.target = self.one("SELECT * FROM users WHERE store_id=%s AND id=%s FOR UPDATE", self.store_id, user_id)
+        if not self.target or self.target["role"] != "operator":
+            raise Refused(404, "member_not_found", "成员不存在")
+        if self.target["version"] != expected_version:
+            raise Refused(409, "version_conflict", "成员资料已更新")
+        if self.target["status"] != status:
+            raise Refused(409, "invalid_member_status", "当前成员状态不允许此操作")
+        return self.target
+
+    def require_unused_token(self, token):
+        key = digest(token)
+        if self.one("""SELECT 1 FROM invitations WHERE token_hash=%s
+                       UNION ALL SELECT 1 FROM password_reset_tokens WHERE token_hash=%s""", key, key):
+            raise Refused(409, "token_reused", "请生成新的凭证")
+
+    def revoke_credentials(self, user_id):
+        self.execute("UPDATE sessions SET revoked_at=now() WHERE user_id=%s AND revoked_at IS NULL", user_id)
+        self.execute("""UPDATE password_reset_tokens SET revoked_at=now()
+                        WHERE user_id=%s AND used_at IS NULL AND revoked_at IS NULL""", user_id)
 
     def invite(self, data):
         self.require_owner()
         if self.one("SELECT id FROM users WHERE store_id=%s AND username_key=%s", self.store_id, data.username.casefold()):
             raise Refused(409, "username_taken", "登录标识已存在")
+        self.require_unused_token(data.token)
         user = self.one("""INSERT INTO users(store_id,username,username_key,display_name,role,status)
             VALUES (%s,%s,%s,%s,'operator','invited') RETURNING *""",
             self.store_id, data.username.strip(), data.username.strip().casefold(), data.display_name.strip())
@@ -149,8 +184,9 @@ class Accounts:
     def accept_invitation(self, data):
         row = self.one("""SELECT i.id AS invitation_id, i.user_id, u.username,u.display_name,u.role,u.status,u.version
             FROM invitations i JOIN users u ON u.id=i.user_id
-            WHERE i.token_hash=%s AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at>now() FOR UPDATE""",
-            digest(data.token))
+            WHERE i.store_id=%s AND u.status='invited' AND u.role='operator' AND i.token_hash=%s
+              AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at>clock_timestamp() FOR UPDATE""",
+            self.store_id, digest(data.token))
         if not row:
             raise Refused(410, "invitation_invalid", "邀请已失效")
         self.execute("UPDATE users SET password_hash=%s,status='active',version=version+1 WHERE id=%s",
@@ -160,86 +196,73 @@ class Accounts:
         self.actor = self.target
         return {"ok": True}
 
-    def logout(self, cookie):
-        self.authenticate(cookie)
-        if not self.actor:
-            raise Refused(401, "login_required", "请先登录")
-        self.execute("UPDATE sessions SET revoked_at=now() WHERE token_hash=%s", digest(cookie))
-        self.target = self.actor
-        return {"ok": True}
+    def logout(self, data):
+        return self.revoke_session(data, self.actor["session_id"])
 
     def change_password(self, data):
-        self.authenticate(self.cookie)
-        if not self.actor or not matches(data.current_password, self.actor["password_hash"]):
-            raise Refused(401, "invalid_credentials", "账号或密码无效")
-        self.execute("UPDATE users SET password_hash=%s,version=version+1 WHERE id=%s",
-                     password_hash(data.password), self.actor["id"])
-        self.execute("UPDATE sessions SET revoked_at=now() WHERE user_id=%s AND revoked_at IS NULL", self.actor["id"])
-        self.target = self.actor
+        self.verify_password(self.actor["username_key"], data.current_password, self.actor)
+        self.target = self.one("UPDATE users SET password_hash=%s,version=version+1 WHERE id=%s RETURNING *",
+                               password_hash(data.password), self.actor["id"])
+        self.revoke_credentials(self.actor["id"])
+        self.clear_cookie = True
         return {"ok": True}
 
-    def revoke_session(self, data):
-        self.authenticate(self.cookie)
-        if not self.actor:
-            raise Refused(401, "login_required", "请先登录")
-        self.execute("UPDATE sessions SET revoked_at=now() WHERE id=%s AND user_id=%s", data.session_id, self.actor["id"])
+    def revoke_session(self, data, session_id):
+        row = self.one("""UPDATE sessions SET revoked_at=now()
+            WHERE id=%s AND user_id=%s AND revoked_at IS NULL RETURNING id""", session_id, self.actor["id"])
+        if not row:
+            raise Refused(404, "session_not_found", "会话不存在")
+        self.clear_cookie = session_id == self.actor["session_id"]
         return {"ok": True}
 
     def list_sessions(self):
-        self.authenticate(self.cookie)
-        if not self.actor:
-            raise Refused(401, "login_required", "请先登录")
-        rows = self.one("""SELECT json_agg(json_build_object('id',id,'current',token_hash=%s,
+        rows = self.one("""SELECT json_agg(json_build_object('id',id,'current',id=%s,
             'created_at',created_at,'last_seen_at',last_seen_at,'expires_at',expires_at)
             ORDER BY created_at DESC) AS sessions FROM sessions
-            WHERE user_id=%s AND revoked_at IS NULL AND expires_at>now()""",
-            digest(self.cookie), self.actor["id"])
+            WHERE user_id=%s AND revoked_at IS NULL AND expires_at>now()
+              AND last_seen_at>now()-interval '12 hours'""", self.actor["session_id"], self.actor["id"])
         return {"sessions": rows["sessions"] or []}
 
     def reauthenticate(self, data):
-        self.authenticate(self.cookie)
-        if not self.actor or not matches(data.password, self.actor["password_hash"]):
-            raise Refused(401, "invalid_credentials", "账号或密码无效")
-        self.execute("UPDATE sessions SET verified_at=now() WHERE token_hash=%s AND revoked_at IS NULL", digest(self.cookie))
-        self.target = self.actor
+        self.verify_password(self.actor["username_key"], data.password, self.actor)
+        self.execute("UPDATE sessions SET verified_at=clock_timestamp() WHERE id=%s", self.actor["session_id"])
         return {"ok": True}
 
     def issue_invitation(self, user_id, data, *, reset=False):
-        self.require_owner()
-        user = self.one("SELECT * FROM users WHERE store_id=%s AND id=%s FOR UPDATE", self.store_id, user_id)
-        if not user or user["role"] != "operator" or user["status"] == "disabled":
-            raise Refused(404, "member_not_found", "成员不存在")
-        if user["version"] != data.expected_version:
-            raise Refused(409, "version_conflict", "成员资料已更新")
+        self.operator(user_id, data.expected_version, "active" if reset else "invited")
+        self.require_unused_token(data.token)
+        self.retire_token(user_id, reset)
         table = "password_reset_tokens" if reset else "invitations"
-        self.execute(f"UPDATE {table} SET revoked_at=now() WHERE user_id=%s AND used_at IS NULL AND revoked_at IS NULL", user_id)
         minutes = 30 if reset else 72 * 60
-        self.execute(f"INSERT INTO {table}(store_id,user_id,token_hash,expires_at) VALUES (%s,%s,%s,now() + (%s * interval '1 minute'))",
+        self.execute(f"""INSERT INTO {table}(store_id,user_id,token_hash,expires_at)
+                         VALUES (%s,%s,%s,clock_timestamp() + (%s * interval '1 minute'))""",
                      self.store_id, user_id, digest(data.token), minutes)
-        self.target = user
-        return {"member": summary(user)}
+        return {"member": summary(self.target)}
 
-    def revoke_token(self, user_id, *, reset=False):
-        self.require_owner()
-        user = self.one("SELECT * FROM users WHERE store_id=%s AND id=%s FOR UPDATE", self.store_id, user_id)
-        if not user:
-            raise Refused(404, "member_not_found", "成员不存在")
+    def retire_token(self, user_id, reset):
         table = "password_reset_tokens" if reset else "invitations"
-        self.execute(f"UPDATE {table} SET revoked_at=now() WHERE user_id=%s AND used_at IS NULL AND revoked_at IS NULL", user_id)
-        self.target = user
-        return {"member": summary(user)}
+        self.execute(f"""UPDATE {table} SET revoked_at=now()
+                         WHERE user_id=%s AND used_at IS NULL AND revoked_at IS NULL""", user_id)
+
+    def revoke_token(self, user_id, data, *, reset=False):
+        self.operator(user_id, data.expected_version, "active" if reset else "invited")
+        self.retire_token(user_id, reset)
+        return {"member": summary(self.target)}
 
     def reset_password(self, data):
         row = self.one("""SELECT t.id AS token_id,t.user_id,u.* FROM password_reset_tokens t
             JOIN users u ON u.id=t.user_id WHERE t.token_hash=%s AND t.used_at IS NULL
-            AND t.revoked_at IS NULL AND t.expires_at>now() FOR UPDATE""", digest(data.token))
+            AND u.role='operator' AND t.store_id=%s AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp()
+            FOR UPDATE""", digest(data.token), self.store_id)
         if not row or row["status"] != "active":
             raise Refused(410, "reset_invalid", "重置码已失效")
         self.execute("UPDATE password_reset_tokens SET used_at=now() WHERE id=%s", row["token_id"])
         self.execute("UPDATE users SET password_hash=%s,version=version+1 WHERE id=%s",
                      password_hash(data.password), row["user_id"])
-        self.execute("UPDATE sessions SET revoked_at=now() WHERE user_id=%s AND revoked_at IS NULL", row["user_id"])
+        self.revoke_credentials(row["user_id"])
+        self.execute("DELETE FROM login_attempts WHERE attempt_key=%s", digest(row["username_key"]))
         self.target = self.one("SELECT * FROM users WHERE id=%s", row["user_id"])
+        self.actor = self.target
         return {"ok": True}
 
     def members(self):
@@ -247,7 +270,7 @@ class Accounts:
         rows = self.one("""SELECT json_agg(json_build_object('id',id,'username',username,
             'display_name',display_name,'role',role,'status',status,'version',version) ORDER BY username_key) AS members
             FROM users WHERE store_id=%s""", self.store_id)
-        return {"members": rows["members"] or [], "pending_transfer": None}
+        return {"members": rows["members"] or [], "pending_transfer": self.pending_transfer()}
 
     def member_impact(self, user_id):
         self.require_owner()
@@ -259,45 +282,40 @@ class Accounts:
             self.store_id, user_id)
         return {"assignments": rows["assignments"] or []}
 
+    def move_assignments(self, source, target):
+        self.execute("""UPDATE account_assignments SET user_id=%s
+                        WHERE store_id=%s AND user_id=%s AND completed_at IS NULL""", target, self.store_id, source)
+
     def reassign_member(self, user_id, data):
-        self.require_owner()
-        user = self.one("SELECT * FROM users WHERE store_id=%s AND id=%s FOR UPDATE", self.store_id, user_id)
-        target = self.one("SELECT * FROM users WHERE store_id=%s AND id=%s", self.store_id, data.target_id)
-        if not user or not target or target["status"] != "active" or target["id"] == user_id:
+        self.operator(user_id, data.expected_version, "active")
+        self.require_recent()
+        target = self.one("SELECT id FROM users WHERE store_id=%s AND id=%s AND status='active' FOR UPDATE",
+                          self.store_id, str(data.target_id))
+        if not target or target["id"] == user_id:
             raise Refused(409, "invalid_assignment_target", "请选择可用的其他成员")
-        if user["version"] != data.expected_version:
-            raise Refused(409, "version_conflict", "成员资料已更新")
-        self.execute("UPDATE account_assignments SET user_id=%s WHERE store_id=%s AND user_id=%s AND completed_at IS NULL",
-                     target["id"], self.store_id, user_id)
-        self.execute("UPDATE users SET version=version+1 WHERE id=%s", user_id)
-        self.target = user
-        return {"member": summary(self.one("SELECT * FROM users WHERE id=%s", user_id))}
+        self.move_assignments(user_id, target["id"])
+        self.target = self.one("UPDATE users SET version=version+1 WHERE id=%s RETURNING *", user_id)
+        return {"member": summary(self.target)}
 
     def set_member_status(self, user_id, data, enabled):
-        self.require_owner()
-        if not self.actor["recent"]:
-            raise Refused(403, "reauthentication_required", "请先重新输入密码")
-        user = self.one("SELECT * FROM users WHERE store_id=%s AND id=%s FOR UPDATE", self.store_id, user_id)
-        if not user or user["role"] == "owner":
-            raise Refused(404, "member_not_found", "成员不存在")
-        if user["version"] != data.expected_version:
-            raise Refused(409, "version_conflict", "成员资料已更新")
+        self.operator(user_id, data.expected_version, "disabled" if enabled else "active")
+        self.require_recent()
         if not enabled:
-            impact = self.one("SELECT count(*) AS n FROM account_assignments WHERE user_id=%s AND completed_at IS NULL", user_id)
-            if impact["n"]:
-                raise Refused(409, "assignments_require_transfer", "请先转交未完成任务", ({"action":"reassign_member"},))
+            pending = self.pending_transfer()
+            if pending and pending["target_id"] == user_id:
+                raise Refused(409, "transfer_pending", "请先取消负责人移交")
+            assignments = self.member_impact(user_id)["assignments"]
+            if assignments:
+                raise Refused(409, "assignments_require_transfer", "请先转交未完成任务", assignments)
         status = "active" if enabled else "disabled"
-        self.execute("UPDATE users SET status=%s,version=version+1 WHERE id=%s", status, user_id)
-        if not enabled:
-            self.execute("UPDATE sessions SET revoked_at=now() WHERE user_id=%s AND revoked_at IS NULL", user_id)
-        self.target = user
-        return {"member": summary(self.one("SELECT * FROM users WHERE id=%s", user_id))}
+        self.target = self.one("UPDATE users SET status=%s,version=version+1 WHERE id=%s RETURNING *", status, user_id)
+        self.revoke_credentials(user_id)
+        return {"member": summary(self.target)}
 
     def request_transfer(self, data):
         self.require_owner()
-        if not self.actor["recent"]:
-            raise Refused(403, "reauthentication_required", "请先重新输入密码")
-        target = self.one("SELECT * FROM users WHERE store_id=%s AND id=%s FOR UPDATE", self.store_id, data.target_id)
+        self.require_recent()
+        target = self.one("SELECT * FROM users WHERE store_id=%s AND id=%s FOR UPDATE", self.store_id, str(data.target_id))
         if not target or target["role"] != "operator" or target["status"] != "active" or target["version"] != data.expected_version:
             raise Refused(409, "invalid_transfer_target", "目标成员已变化或不可用")
         if self.one("SELECT id FROM owner_transfer_requests WHERE store_id=%s AND status='pending'", self.store_id):
@@ -308,26 +326,30 @@ class Accounts:
         return {"transfer": row}
 
     def accept_transfer(self, transfer_id):
-        self.authenticate(self.cookie)
         transfer = self.one("SELECT * FROM owner_transfer_requests WHERE id=%s AND store_id=%s FOR UPDATE",
                             transfer_id, self.store_id)
-        if not transfer or transfer["status"] != "pending" or transfer["target_id"] != self.actor["id"]:
+        if not transfer or transfer["status"] != "pending":
             raise Refused(409, "transfer_unavailable", "移交请求已失效")
-        if not self.actor["recent"]:
-            raise Refused(403, "reauthentication_required", "请先重新输入密码")
-        self.execute("UPDATE users SET role='operator',version=version+1 WHERE id=%s", transfer["owner_id"])
+        if transfer["target_id"] != self.actor["id"] or self.actor["role"] != "operator":
+            raise Refused(403, "access_denied", "仅移交目标本人可确认")
+        self.require_recent()
+        previous = self.one("""UPDATE users SET role='operator',version=version+1
+            WHERE id=%s AND store_id=%s AND role='owner' RETURNING *""", transfer["owner_id"], self.store_id)
+        if not previous:
+            raise Refused(409, "transfer_unavailable", "移交请求已失效")
         self.execute("UPDATE users SET role='owner',version=version+1 WHERE id=%s", transfer["target_id"])
         self.execute("UPDATE owner_transfer_requests SET status='accepted',resolved_at=now() WHERE id=%s", transfer_id)
-        self.execute("UPDATE sessions SET revoked_at=now() WHERE user_id IN (%s,%s) AND revoked_at IS NULL",
-                     transfer["owner_id"], transfer["target_id"])
+        self.move_assignments(transfer["owner_id"], transfer["target_id"])
+        self.revoke_credentials(transfer["owner_id"])
+        self.revoke_credentials(transfer["target_id"])
+        self.clear_cookie = True
         self.actor = self.one("SELECT * FROM users WHERE id=%s", transfer["target_id"])
         self.target = self.actor
         return {"ok": True}
 
     def cancel_transfer(self, transfer_id):
         self.require_owner()
-        if not self.actor["recent"]:
-            raise Refused(403, "reauthentication_required", "请先重新输入密码")
+        self.require_recent()
         row = self.one("""UPDATE owner_transfer_requests SET status='cancelled',resolved_at=now()
             WHERE id=%s AND store_id=%s AND owner_id=%s AND status='pending'
             RETURNING id,target_id""", transfer_id, self.store_id, self.actor["id"])
