@@ -2,12 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import { accountError, type AccountError, type Accounts, type AccountSession, type Member, type Session } from "./api";
 import { ActionForm, confirmedPassword, displayDate, ErrorMessage, NewPasswordFields, Panel, PasswordField, value } from "./components";
 import { MemberManagement } from "./MemberManagement";
+import { EventsPanel, eventHref, type EventLocation } from "../events/EventsPanel";
 
-export function Dashboard({ api, identity, onSessionEnded, refreshIdentity }: {
+export function Dashboard({ api, identity, onSessionEnded, refreshIdentity, eventLocation }: {
   api: Accounts;
   identity: Session;
   onSessionEnded(message: string): void;
   refreshIdentity(): Promise<void>;
+  eventLocation: EventLocation | null;
 }) {
   const [members, setMembers] = useState<Member[] | null>(null);
   const [sessions, setSessions] = useState<AccountSession[] | null>(null);
@@ -99,13 +101,18 @@ export function Dashboard({ api, identity, onSessionEnded, refreshIdentity }: {
         <header className="account-header">
           <h1>{identity.store.name}</h1>
           <div className="account-actions">
+            {eventLocation && <a href="#/">账号设置</a>}
             <a href="/generation">生图工作台</a>
-            <button type="button" disabled={busy} onClick={() => click(refreshWorkspace)}>刷新账号状态</button>
+            {!eventLocation && isOwner && <a href={eventHref({ view: "audit" })}>操作审计</a>}
+            {!eventLocation && isOwner && <a href={eventHref({ view: "system" })}>系统错误</a>}
+            {!eventLocation && <button type="button" disabled={busy} onClick={() => click(refreshWorkspace)}>刷新账号状态</button>}
           </div>
         </header>
         <ErrorMessage error={loadError} />
         <ErrorMessage error={refreshError} />
         <ErrorMessage error={actionError} />
+        {eventLocation ? <EventsPanel location={eventLocation} role={identity.user.role}
+          request={api.eventRequest} reauthenticate={api.reauthenticate} /> : <>
         {transfer && (canCancel || canAccept) && (
           <Panel title="负责人移交">
             <p>{canCancel ? "等待目标成员确认负责人移交。" : "请确认是否接受负责人移交。接受后双方都需要重新登录。"}</p>
@@ -157,6 +164,7 @@ export function Dashboard({ api, identity, onSessionEnded, refreshIdentity }: {
         </div>
         {isOwner && <MemberManagement api={api} members={members} identity={identity} updateMember={updateMember}
           refreshIdentity={refreshIdentity} busy={busy} run={run} />}
+        </>}
       </main>
     </>
   );

@@ -20,10 +20,6 @@ function Fixture() {
     return () => window.removeEventListener("hashchange", navigate);
   }, [api]);
 
-  // The protected request is closed over the account session in the fixture build.
-  const request = (api as typeof api & {
-    eventRequest: import("../../../frontend/src/events/EventsPanel").EventRequest;
-  }).eventRequest;
   const location = parseEventLocation(hash);
   return (
     <main className="workspace account-stack">
@@ -31,7 +27,7 @@ function Fixture() {
       {identity ? <>
         <p>{identity.user.display_name}</p>
         {location ? <EventsPanel location={location} role={identity.user.role}
-          request={request} reauthenticate={api.reauthenticate} /> : identity.user.role === "owner" &&
+          request={api.eventRequest} reauthenticate={api.reauthenticate} /> : identity.user.role === "owner" &&
           <a href={eventHref({ view: "audit" })}>操作审计</a>}
       </> : <p role="status">{notice}</p>}
     </main>

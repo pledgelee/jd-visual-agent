@@ -53,6 +53,9 @@ function issue(tokens: Map<string, MockUser>, user: MockUser) {
 }
 
 export const mockAccounts: Accounts = {
+  async eventRequest() {
+    throw new AccountError("日志需要连接店铺服务。");
+  },
   async bootstrap() { return { initialized: users.length > 0 }; },
   async setup(input) {
     if (users.length) throw new AccountError("店铺已初始化。", "already_initialized");

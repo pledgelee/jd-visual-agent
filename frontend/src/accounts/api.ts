@@ -56,6 +56,7 @@ function readError(payload: ErrorPayload, status: number): AccountError {
 export type IssuedToken = { member: Member; token: string };
 
 export interface Accounts {
+  eventRequest<T>(path: string, body?: object): Promise<T>;
   bootstrap(): Promise<{ initialized: boolean }>;
   setup(input: { setup_code: string; store_name: string; username: string; display_name: string; password: string }): Promise<void>;
   login(username: string, password: string): Promise<Session>;
@@ -146,6 +147,7 @@ export function createAccounts(onSessionLost: () => void): Accounts {
   }
 
   return {
+    eventRequest: (path, body) => request(path, body),
     bootstrap() {
       clearSession();
       return request("/api/setup", undefined, "public");

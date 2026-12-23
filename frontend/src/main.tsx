@@ -5,6 +5,7 @@ import { accountError, createAccounts, type AccountError, type Session } from ".
 import { ErrorMessage } from "./accounts/components";
 import { Dashboard } from "./accounts/Dashboard";
 import { PublicPage } from "./accounts/PublicPage";
+import { parseEventLocation } from "./events/eventQuery";
 
 type Loading = { kind: "loading"; restore: boolean; notice?: string };
 type View = Loading | { kind: "failed"; retry: Loading; error: AccountError } |
@@ -12,18 +13,18 @@ type View = Loading | { kind: "failed"; retry: Loading; error: AccountError } |
 
 function App() {
   const [view, setView] = useState<View>({ kind: "loading", restore: true });
-  const [page, setPage] = useState(window.location.hash.slice(2) || "login");
+  const [hash, setHash] = useState(window.location.hash);
 
   const returnToLogin = useCallback((notice: string) => {
-    setPage("login");
     window.location.hash = "/login";
+    setHash("#/login");
     setView({ kind: "loading", restore: false, notice });
   }, []);
 
   const [api] = useState(() => createAccounts(() => returnToLogin("会话已失效，请重新登录。")));
 
   useEffect(() => {
-    const handleHash = () => setPage(window.location.hash.slice(2) || "login");
+    const handleHash = () => setHash(window.location.hash);
     window.addEventListener("hashchange", handleHash);
     return () => window.removeEventListener("hashchange", handleHash);
   }, []);
@@ -64,7 +65,8 @@ function App() {
 
   if (view.kind === "private") {
     return <Dashboard key={view.identity.user.id} api={api} identity={view.identity}
-      onSessionEnded={returnToLogin} refreshIdentity={refreshIdentity} />;
+      onSessionEnded={returnToLogin} refreshIdentity={refreshIdentity}
+      eventLocation={parseEventLocation(hash)} />;
   }
 
   return (
@@ -79,7 +81,7 @@ function App() {
       {view.kind === "public" && (
         <>
           {view.notice && <p className="account-feedback" role="status">{view.notice}</p>}
-          <PublicPage api={api} page={page} initialized={view.initialized}
+          <PublicPage api={api} page={hash.slice(2) || "login"} initialized={view.initialized}
             onLogin={(identity) => setView({ kind: "private", identity })} onDone={returnToLogin} />
         </>
       )}

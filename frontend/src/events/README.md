@@ -6,7 +6,7 @@
 <EventsPanel
   location={location}
   role={identity.user.role}
-  request={request}
+  request={api.eventRequest}
   reauthenticate={api.reauthenticate}
 />
 ```
@@ -31,6 +31,6 @@ $evidence = Join-Path $env:TEMP 't26-events-ui-edge'
 & $py -X utf8 -B scripts/testing/local_services.py --pg-bin $pg -- $py -X utf8 -B -m scripts.testing.events_browser_acceptance --browser $browser --evidence $evidence
 ```
 
-验收驱动创建一次性 PostgreSQL、HTTPS 服务和两个独立浏览器会话。账号、项目、成员、查询与导出使用真实 API。合成审计、任务和系统错误直接写入隔离库。组件验收页使用 Vite 生产构建，构建时为现有账号客户端暴露请求闭包，并由夹具为缺少解析器的基线补齐唯一合成任务的归属。页面断言筛选、游标、加载与结果清理、超时状态、请求编号关联、私有导出复验、导出审计和撤销成员后的项目与任务拒绝。
+验收驱动创建一次性 PostgreSQL、HTTPS 服务和两个独立浏览器会话。账号、项目、成员、查询与导出使用真实 API。合成审计、任务和系统错误直接写入隔离库。组件验收页使用 Vite 生产构建，复用正式账号客户端。组件夹具提供合成任务的归属解析。页面断言筛选、游标、加载与结果清理、超时状态、请求编号关联、私有导出复验、导出审计和撤销成员后的项目与任务拒绝。
 
 最终合并后在命令尾添加 `--integrated`，通过 `/app` 和正常任务解析器重跑相同浏览器断言。还需通过真实业务入口触发正式任务阶段和健康降级，验证从工作台导航进入对应事件页，并按原请求编号追查。费用关联、公开 ZIP 排除内部数据和部署环境的双浏览器重启仍由对应联调验证。
