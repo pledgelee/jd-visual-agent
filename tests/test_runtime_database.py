@@ -177,6 +177,30 @@ class RuntimeDatabaseTests(unittest.TestCase):
         self.assertEqual((claimed["id"], claimed["remote_id"]), (job_id, "qa-remote-async"))
         self.assertEqual(len(provider.log.read_text().splitlines()), 1)
 
+    def test_disconnected_handoff_cannot_call_the_provider(self):
+        job_id, worker, provider = self.recording_job("async")
+        handoff = self.store.dispatch_handoff
+
+        @contextmanager
+        def terminate_handoff(*args):
+            with handoff(*args) as verify:
+                with self.store.database() as connection, connection.cursor() as cursor:
+                    cursor.execute("""
+                        SELECT pg_terminate_backend(pid, 1000) FROM pg_locks
+                        WHERE locktype='advisory' AND classid=18001832
+                          AND objid::bigint=(hashtext(%s)::bigint & 4294967295)
+                          AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND granted
+                    """, (job_id,))
+                    self.assertEqual(cursor.fetchall(), [(True,)])
+                self.expire_lease(job_id)
+                self.assertIsNone(self.store.claim("replacement"))
+                self.assertEqual(self.store.job(job_id)["status"], "uncertain")
+                yield verify
+
+        with patch.object(self.store, "dispatch_handoff", side_effect=terminate_handoff):
+            self.assertTrue(worker.run_once())
+        self.assertFalse(provider.log.exists(), "provider was called after the advisory lock connection died")
+
     def test_late_submit_receipt_survives_lease_expiry(self):
         job_id, worker, provider = self.recording_job("async")
         receipt = self.store.record_submission_receipt
@@ -327,6 +351,72 @@ class RuntimeDatabaseTests(unittest.TestCase):
         self.assertEqual([(event["operation"], event["subject"]) for event in events], [
             ("submit", "async"), ("poll", "qa-remote-async"),
         ])
+
+    def test_late_pending_receipt_survives_primary_attempt_commit_failure(self):
+        private = os.environ.get("JD_QA_PRIVATE_BUCKET")
+        if not private:
+            self.skipTest("requires isolated S3Proxy")
+        job_id, worker, provider = self.recording_job("async")
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("""
+                CREATE FUNCTION reject_attempt_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'fixture rejects attempt receipt' USING ERRCODE='23514'; END; $$;
+                CREATE CONSTRAINT TRIGGER reject_attempt_commit AFTER UPDATE ON generation_provider_attempts
+                    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+                    WHEN (NEW.receipt_status IS NOT NULL) EXECUTE FUNCTION reject_attempt_commit();
+            """)
+        submit = provider.submit
+
+        def return_after_expiry(*args):
+            result = submit(*args)
+            self.expire_lease(job_id)
+            return result
+
+        with patch.object(provider, "submit", side_effect=return_after_expiry):
+            self.assertTrue(worker.run_once())
+        saved = self.store.job(job_id)
+        self.assertEqual((saved["remote_id"], saved["remote_pollable"]), ("qa-remote-async", True))
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("DROP TRIGGER reject_attempt_commit ON generation_provider_attempts")
+        with patch.dict(os.environ, {"MINIO_PRIVATE_BUCKET": private}):
+            Worker(self.store, worker.registry, worker.data_dir).run_once()
+        self.assertEqual(self.store.job(job_id)["status"], "succeeded")
+        events = [json.loads(line) for line in provider.log.read_text().splitlines()]
+        self.assertEqual([(event["operation"], event["subject"]) for event in events], [
+            ("submit", "async"), ("poll", "qa-remote-async"),
+        ])
+
+    def test_poll_cache_recovery_reconciles_its_failed_receipt_commit(self):
+        private = os.environ.get("JD_QA_PRIVATE_BUCKET")
+        if not private:
+            self.skipTest("requires isolated S3Proxy")
+        job_id, worker, provider = self.recording_job("async")
+        worker.run_once()
+        self.expire_lease(job_id)
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("""
+                CREATE FUNCTION reject_poll_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'fixture rejects poll receipt' USING ERRCODE='23514'; END; $$;
+                CREATE CONSTRAINT TRIGGER reject_poll_commit AFTER UPDATE ON generation_provider_attempts
+                    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+                    WHEN (NEW.kind='poll' AND NEW.receipt_status IS NOT NULL) EXECUTE FUNCTION reject_poll_commit();
+            """)
+        worker.run_once()
+        self.assertTrue(worker.response_path(job_id).is_file())
+        self.assertEqual(self.store.job(job_id)["status"], "save_failed")
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("DROP TRIGGER reject_poll_commit ON generation_provider_attempts")
+        self.assertTrue(self.store.recover_job(job_id))
+        with patch.dict(os.environ, {"MINIO_PRIVATE_BUCKET": private}):
+            Worker(self.store, worker.registry, worker.data_dir).run_once()
+        self.assertEqual(self.store.job(job_id)["status"], "succeeded")
+        self.assertEqual(len(provider.log.read_text().splitlines()), 2)
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("""
+                SELECT action, count(*) FROM events WHERE object_id=%s AND action IN ('submitted','responded')
+                GROUP BY action ORDER BY action
+            """, (job_id,))
+            self.assertEqual(cursor.fetchall(), [("responded", 2), ("submitted", 1)])
 
     def test_transient_poll_error_retries_original_remote_id_without_cache(self):
         if not os.environ.get("JD_QA_PRIVATE_BUCKET"):

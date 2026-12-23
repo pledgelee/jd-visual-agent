@@ -46,7 +46,7 @@ class FakeStore:
         return "test-dispatch"
 
     def dispatch_handoff(self, job_id, worker_id, dispatch_id):
-        return nullcontext()
+        return nullcontext(lambda: None)
 
     def begin_job_poll(self, job_id, worker_id, remote_id):
         return "test-poll"
@@ -54,7 +54,7 @@ class FakeStore:
     def record_submission_receipt(self, job_id, dispatch_id, status, remote_id, usage):
         self.record.update(remote_id=remote_id, usage=usage, remote_pollable=status == "pending" and bool(remote_id))
 
-    def record_poll_receipt(self, attempt_id, status, usage):
+    def record_poll_receipt(self, job_id, attempt_id, status, usage):
         self.record.update(usage=usage)
 
     def reconcile_asset_intent(self):

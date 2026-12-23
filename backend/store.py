@@ -245,13 +245,20 @@ class Store:
         # their heartbeats can still be renewed on a separate connection.
         with self.database() as connection, connection.cursor() as cursor:
             cursor.execute("SELECT pg_advisory_xact_lock(18001832, hashtext(%s))", (job_id,))
-            cursor.execute("""
-                SELECT 1 FROM generation_jobs WHERE id=%s AND claimed_by=%s AND dispatch_id=%s
-                  AND status='running' AND lease_until > clock_timestamp()
-            """, (job_id, worker_id, dispatch_id))
-            if not cursor.fetchone():
-                raise LeaseLost("Generation job cannot enter the provider adapter")
-            yield
+
+            def verify():
+                try:
+                    cursor.execute("""
+                        SELECT 1 FROM generation_jobs WHERE id=%s AND claimed_by=%s AND dispatch_id=%s
+                          AND status='running' AND lease_until > clock_timestamp()
+                    """, (job_id, worker_id, dispatch_id))
+                except (psycopg2.InterfaceError, psycopg2.OperationalError):
+                    raise LeaseLost("Generation dispatch connection was lost") from None
+                if not cursor.fetchone():
+                    raise LeaseLost("Generation job cannot enter the provider adapter")
+
+            verify()
+            yield verify
 
     def begin_job_poll(self, job_id: str, worker_id: str, remote_id: str) -> str:
         attempt_id = str(uuid.uuid4())
@@ -269,6 +276,16 @@ class Store:
     def record_submission_receipt(self, job_id: str, dispatch_id: str, status: str,
                                   remote_id: str | None, usage: dict):
         """Attach immutable receipt evidence to its attempt, independently of the lease."""
+        # Keep the original poll target recoverable even when the receipt or audit
+        # transaction fails. This only records evidence against the existing dispatch.
+        with self.database() as connection, connection.cursor() as cursor:
+            cursor.execute("""
+                UPDATE generation_jobs SET remote_id=%s, usage=usage || %s,
+                    remote_pollable=(%s='pending' AND %s IS NOT NULL), updated_at=now()
+                WHERE id=%s AND dispatch_id=%s AND dispatch_receipt_status IS NULL
+                  AND (remote_id IS NULL OR (remote_id=%s AND %s='pending' AND NOT remote_pollable))
+            """, (remote_id, Json(usage), status, remote_id, job_id, dispatch_id, remote_id, status))
+
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute("""
                 UPDATE generation_provider_attempts AS attempt
@@ -280,11 +297,6 @@ class Store:
             """, (status, remote_id, Json(usage), job_id, dispatch_id))
             row = cursor.fetchone()
             if row:
-                cursor.execute("""
-                    UPDATE generation_jobs SET remote_id=%s, usage=usage || %s,
-                        remote_pollable=(%s='pending' AND %s IS NOT NULL), updated_at=now()
-                    WHERE id=%s AND dispatch_id=%s
-                """, (remote_id, Json(usage), status, remote_id, job_id, dispatch_id))
                 self._append_generation_event(connection, row, JobPhase.SUBMITTED)
                 self._append_generation_event(connection, row, JobPhase.RESPONDED)
 
@@ -298,15 +310,15 @@ class Store:
                   AND attempt.receipt_status IS NOT NULL AND job.dispatch_receipt_status IS NULL
             """, (job_id, dispatch_id))
 
-    def record_poll_receipt(self, attempt_id: str, status: str, usage: dict):
+    def record_poll_receipt(self, job_id: str, attempt_id: str, status: str, usage: dict):
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute("""
                 UPDATE generation_provider_attempts AS attempt SET receipt_status=%s, usage=%s
                 FROM generation_jobs AS job
                 WHERE attempt.id=%s AND attempt.kind='poll' AND attempt.receipt_status IS NULL
-                  AND job.id=attempt.job_id
+                  AND job.id=%s AND job.id=attempt.job_id
                 RETURNING job.id, job.event_request_id, job.status
-            """, (status, Json(usage), attempt_id))
+            """, (status, Json(usage), attempt_id, job_id))
             row = cursor.fetchone()
             if row:
                 self._append_generation_event(connection, row, JobPhase.RESPONDED)
