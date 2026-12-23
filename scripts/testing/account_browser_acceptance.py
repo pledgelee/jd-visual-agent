@@ -74,6 +74,18 @@ def check_assignments():
         assert cursor.fetchall() == [("operator", False), ("operator", True)]
 
 
+def age_session(session_id, phase):
+    with Store().database() as connection, connection.cursor() as cursor:
+        if phase == "before":
+            cursor.execute("""UPDATE sessions SET last_seen_at=clock_timestamp()-interval '11 hours 59 minutes 30 seconds'
+                WHERE id=%s""", (session_id,))
+        elif phase == "cross":
+            cursor.execute("UPDATE sessions SET last_seen_at=last_seen_at-interval '30 seconds' WHERE id=%s", (session_id,))
+        else:
+            raise ValueError("Unknown idle test phase")
+        assert cursor.rowcount == 1
+
+
 def run_acceptance(root, browser):
     origin = f"https://{LOOPBACK}:{local_port()}"
     env = dict(os.environ, JD_RUNTIME_MODE="server", JD_PUBLIC_ORIGIN=origin,
@@ -111,10 +123,13 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--browser", type=Path, help="path to an installed Chrome or Edge executable")
     mode.add_argument("--seed-member", help=argparse.SUPPRESS)
+    mode.add_argument("--age-session", nargs=2, help=argparse.SUPPRESS)
     args = parser.parse_args()
     root = require_fixture()
     if args.seed_member:
         seed_member(args.seed_member)
+    elif args.age_session:
+        age_session(*args.age_session)
     else:
         run_acceptance(root, args.browser.resolve(strict=True))
 

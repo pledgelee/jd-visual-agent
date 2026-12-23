@@ -134,13 +134,24 @@ export function createAccounts(onSessionLost: () => void): Accounts {
     return result.member;
   }
 
+  async function publicWrite<T>(path: string, body: object, access: "public" | "identity" = "public"): Promise<T> {
+    try {
+      return await request<T>(path, body, access);
+    } catch (failure) {
+      if (accountError(failure).code !== "csrf_invalid") throw failure;
+      // Another tab may have replaced the cookie. This rejection precedes processing the write.
+      await request("/api/setup", undefined, "public");
+      return request<T>(path, body, access);
+    }
+  }
+
   return {
     bootstrap() {
       clearSession();
       return request("/api/setup", undefined, "public");
     },
-    async setup(input) { await request("/api/setup", input, "public"); },
-    login(username, password) { return request("/api/auth/login", { username, password }, "identity"); },
+    async setup(input) { await publicWrite("/api/setup", input); },
+    login(username, password) { return publicWrite("/api/auth/login", { username, password }, "identity"); },
     session() { return request("/api/auth/session", undefined, "identity"); },
     async logout() {
       await request("/api/auth/logout", {});
@@ -149,12 +160,12 @@ export function createAccounts(onSessionLost: () => void): Accounts {
     async sessions() { return (await request<{ sessions: AccountSession[] }>("/api/auth/sessions")).sessions; },
     async revokeSession(id) { await request(`/api/auth/sessions/${encodeURIComponent(id)}/revoke`, {}); },
     async reauthenticate(password) { await request("/api/auth/reauthenticate", { password }); },
-    async acceptInvitation(token, password) { await request("/api/invitations/accept", { token, password }, "public"); },
+    async acceptInvitation(token, password) { await publicWrite("/api/invitations/accept", { token, password }); },
     async changePassword(currentPassword, password) {
       await request("/api/auth/change-password", { current_password: currentPassword, password });
       clearSession();
     },
-    async resetPassword(token, password) { await request("/api/auth/reset-password", { token, password }, "public"); },
+    async resetPassword(token, password) { await publicWrite("/api/auth/reset-password", { token, password }); },
     members() { return request("/api/members"); },
     async addMember(username, displayName) {
       const token = newToken();

@@ -19,6 +19,7 @@ from backend.events import AuditAction
 Username = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[^\x00-\x1f]+$", min_length=1, max_length=64)]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[^\x00-\x1f]+$", min_length=1, max_length=100)]
 Password = Annotated[str, Field(min_length=8, max_length=128)]
+GUEST_COOKIE_PREFIX = "guest."
 
 
 class Payload(BaseModel):
@@ -121,23 +122,25 @@ def create_accounts_router(database):
         with database() as connection:
             accounts = Accounts(connection, request_id_for(request))
             cookie = request.cookies.get("jd_session")
-            if not accounts.authenticate(cookie):
-                cookie = secrets.token_urlsafe(32)
+            if not cookie or (not cookie.startswith(GUEST_COOKIE_PREFIX) and not accounts.authenticate(cookie, touch=False)):
+                cookie = GUEST_COOKIE_PREFIX + secrets.token_urlsafe(32)
                 set_cookie(response, request, cookie, 1800)
             return {"initialized": accounts.initialized(), "csrf_token": csrf_token(cookie)}
 
     def read(path, operation):
+        identity = path == "/auth/session"
+
         def endpoint(request: Request):
             with database() as connection:
                 accounts = Accounts(connection, request_id_for(request))
                 try:
-                    accounts.require_session(request.cookies.get("jd_session"))
+                    accounts.require_session(request.cookies.get("jd_session"), touch=not identity)
                     try:
                         identifiers = [str(UUID(value)) for value in request.path_params.values()]
                     except ValueError:
                         raise Refused(422, "invalid_request", "请求编号无效") from None
                     result = operation(accounts, *identifiers)
-                    if path == "/auth/session":
+                    if identity:
                         result["csrf_token"] = csrf_token(request.cookies["jd_session"])
                     return result
                 except Refused as error:

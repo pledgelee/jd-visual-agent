@@ -99,6 +99,7 @@ export function Dashboard({ api, identity, onSessionEnded, refreshIdentity }: {
         <header className="account-header">
           <h1>{identity.store.name}</h1>
           <div className="account-actions">
+            <a href="/generation">生图工作台</a>
             <button type="button" disabled={busy} onClick={() => click(refreshWorkspace)}>刷新账号状态</button>
           </div>
         </header>
