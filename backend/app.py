@@ -3,6 +3,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import threading
 from datetime import datetime, timezone
@@ -178,9 +179,14 @@ def create_app() -> FastAPI:
         cookie = request.cookies.get("jd_session")
         if not cookie:
             return None
+        path = request.url.path
+        passive_poll = (
+            request.method == "GET" and request.headers.get("X-JD-Workbench-Poll") == "1"
+            and (path == "/api/jobs" or re.fullmatch(r"/api/projects/[^/]+/authorizations", path) is not None)
+        )
         with store.database() as connection:
             accounts = Accounts(connection, request_id_for(request))
-            if accounts.authenticate(cookie):
+            if accounts.authenticate(cookie, touch=not passive_poll):
                 access = accounts.access()
                 request.state.diagnostic_access = access
                 return access
@@ -270,6 +276,10 @@ def create_app() -> FastAPI:
         actions, reasons = allowed_actions(access, job)
         return {
             "id": job["id"], "project_id": job["project_id"], "status": job["status"],
+            "event_project_id": job["project_id_uuid"] if (
+                access and job["project_id_uuid"] and job["requested_by"]
+                and uuid.UUID(str(job["project_id_uuid"])) in access.project_ids
+            ) else None,
             "request": {key: value for key, value in job["request"].items() if key not in ("provider_base_url", "adapter")},
             "remote_id": job["remote_id"], "usage": job["usage"], "error": job["error"],
             "created_at": job["created_at"], "updated_at": job["updated_at"],
