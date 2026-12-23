@@ -86,6 +86,31 @@ class ServerAccessTests(unittest.TestCase):
                 self.assertEqual(restored.status_code, 200)
                 self.assertEqual(restored.json(), session.json())
 
+    def test_shared_server_credentials_cannot_authorize_a_network_model_call(self):
+        environment = {
+            "JD_RUNTIME_MODE": "server",
+            "JD_PUBLIC_ORIGIN": "https://workbench.example.test",
+            "JD_GENERATION_DATA": os.environ.get("JD_GENERATION_DATA", tempfile.gettempdir()),
+            "JD_WORKBENCH_USERNAME": "isolated",
+            "JD_WORKBENCH_PASSWORD": "isolated-password",
+            "JD_SESSION_TOKEN": "fixed-workbench-token",
+            "JD_HEALTH_TOKEN": "separate-ops-token",
+        }
+        with (
+            patch.dict(os.environ, environment),
+            patch("backend.app.Store.check_schema"),
+            patch("backend.app.Store.job_by_request", return_value=None),
+            patch("backend.app.ProviderRegistry.model", side_effect=ValueError("not configured")) as model,
+            TestClient(create_app(), base_url=environment["JD_PUBLIC_ORIGIN"]) as client,
+        ):
+            response = client.post(
+                "/api/jobs", auth=("isolated", "isolated-password"), headers={"X-JD-Session": "fixed-workbench-token"},
+                json={"provider_id": "test-network", "model": "test", "prompt": "test",
+                      "idempotency_key": "4c1b44dc-0960-4f12-8e0d-ece8e5c25de6"},
+            )
+        self.assertEqual(response.status_code, 403)
+        model.assert_not_called()
+
 
 class BrowserStartupTests(unittest.TestCase):
     def test_browser_opens_only_after_verified_health(self):

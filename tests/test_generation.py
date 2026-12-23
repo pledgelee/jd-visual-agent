@@ -1,6 +1,7 @@
 import base64
 from io import BytesIO
 from pathlib import Path
+import os
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -120,6 +121,12 @@ class GenerationRecoveryTests(unittest.TestCase):
         self.store.record["recover_only"] = True
         self.worker.run_once()
         self.assertEqual(self.store.status, "uncertain")
+        self.assertEqual(self.provider.calls, 0)
+
+    def test_server_worker_never_submits_an_unapproved_legacy_queue_item(self):
+        with patch.dict(os.environ, {"JD_RUNTIME_MODE": "server"}):
+            self.assertTrue(self.worker.run_once())
+        self.assertEqual(self.store.status, "failed")
         self.assertEqual(self.provider.calls, 0)
 
     def test_async_adapter_polls_remote_job_instead_of_resubmitting(self):

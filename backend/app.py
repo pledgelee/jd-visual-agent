@@ -20,6 +20,7 @@ from backend.event_routes import create_events_router, request_id_for
 from backend.events import ErrorCode, EventContext, SystemComponent
 from backend.media import MAX_IMAGE_BYTES, MEDIA_EXTENSIONS, inspect_image
 from backend.migrations import SchemaMismatch
+from backend.providers.base import is_simulated_provider
 from backend.providers.registry import ProviderRegistry
 from backend.settings import ROOT, generation_storage, load_providers, runtime_data_dir, server_mode
 from backend.store import StorageUnavailable, Store
@@ -217,6 +218,8 @@ def create_app() -> FastAPI:
             if original != data:
                 raise HTTPException(409, "相同请求编号对应了不同参数，请重新建立请求")
             return {"created": False, "job": public_job(existing)}
+        if server and not is_simulated_provider(registry.providers.get(payload.provider_id)):
+            raise HTTPException(403, "当前服务尚未启用付费调用授权")
         try:
             model = registry.model(payload.provider_id, payload.model)
         except ValueError as error:

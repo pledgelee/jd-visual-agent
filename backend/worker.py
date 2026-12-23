@@ -12,9 +12,9 @@ import uuid
 from backend.events import ErrorCode, JobPhase
 from backend.media import MEDIA_EXTENSIONS, inspect_output, output_bytes
 from backend.migrations import SchemaMismatch
-from backend.providers.base import GenerationRequest, ProviderError, ProviderResult
+from backend.providers.base import GenerationRequest, ProviderError, ProviderResult, is_simulated_provider
 from backend.providers.registry import ProviderRegistry
-from backend.settings import DATA_DIR, generation_storage, load_providers, runtime_data_dir
+from backend.settings import DATA_DIR, generation_storage, load_providers, runtime_data_dir, server_mode
 from backend.store import LeaseLost, Store
 
 
@@ -94,6 +94,8 @@ class Worker:
                     result = provider.poll(remote_id)
                     observations = (JobPhase.RESPONDED,)
                 else:
+                    if server_mode() and not is_simulated_provider(provider):
+                        raise ProviderError("当前服务尚未启用付费调用授权")
                     reference = None
                     if payload.get("reference_asset_id"):
                         asset = self.store.asset(payload["reference_asset_id"])

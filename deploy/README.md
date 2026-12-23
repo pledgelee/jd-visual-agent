@@ -11,7 +11,7 @@
 
 `GET /api/health` 只返回活跃状态和服务身份，可用于探活。`GET /api/system/health` 需要 `Authorization: Bearer <JD_HEALTH_TOKEN>`，就绪返回 200，降级返回 503，并提供 PostgreSQL、迁移版本、MinIO、最近心跳、队列及最近任务错误的状态和诊断编号。MinIO 探测为受限账号执行的 HeadBucket。Worker 心跳超过 90 秒即失效，忙碌期间随任务续租刷新。
 
-阶段性工作台经 HTTPS HTTP Basic 保护。部署时从独立受控配置注入工作台密码、`JD_SESSION_TOKEN` 与运维探测令牌。浏览器继续通过 `/api/session` 读取工作台写请求用的 `X-JD-Session`。此统一入口只供隔离验收和已获授权的试运行人员使用。店铺成员登录、项目权限和费用审批随各自功能交付。
+阶段性工作台经 HTTPS HTTP Basic 保护。部署时从独立受控配置注入工作台密码、`JD_SESSION_TOKEN` 与运维探测令牌。浏览器通过 `/api/session` 取得工作台写请求所需的 `X-JD-Session`。服务端运行模式仅接受测试适配器的新任务，联网模型的新提交需等 T-27 费用授权接入。历史已提交任务仍沿原上游编号查询或从原响应恢复保存。
 
 本机可继续从 [Windows 启动器](../ops/start_generation.py) 使用受限隧道。它先执行同一迁移程序，再以本地工作台模式启动 Web 和同进程 Worker。本机历史单桶模式只适合可公开的开发素材。配置独立私有桶后，写入失败会返回可重试的错误。正式环境的写请求和新任务始终使用私有桶。
 
