@@ -46,7 +46,7 @@
 | 角色 | 权限范围 |
 |---|---|
 | `jd_visual_migration` | 连接专用数据库，在 `public` 中创建迁移对象，拥有并维护应用表、事件分区、序列与函数。 |
-| `jd_visual_runtime` | 读取迁移历史，按表读写任务、素材、心跳和账号，读取和追加事件。 |
+| `jd_visual_runtime` | 读取迁移历史，按表读写任务、供应商回执、资产写入意图、素材、心跳和账号，读取和追加事件。 |
 | `jd_visual_recovery` | 锁定店铺账号入口，读取负责人记录，更新密码和版本，撤销凭据和移交，清理登录限制并追加恢复记录与审计。 |
 
 新环境由 DBA 创建数据库，在该数据库内执行以下配置。已有数据库仅在确认专用于本应用后调整 `PUBLIC` 权限。已有应用对象需在备份及隔离演练后由 DBA 定向转交给迁移角色，保留原 schema、任务 ID 和产物引用。迁移首版之前已有的表包括 `generation_jobs` 和 `generation_assets`。复用已迁移数据库时，核对现有应用表、分区、序列和触发器函数的所有者，以及旧角色、默认权限或旧 ACL 中可能额外授予的权限。
@@ -75,6 +75,8 @@ psql -X -v ON_ERROR_STOP=1 -f deploy/grants.sql
 ```
 
 Web、Worker 和恢复命令通过父表 `events` 写事件。`migrations/0003_events.sql` 中的 `DEFAULT nextval('event_ids')` 需要序列 `USAGE`。两种非迁移角色都需锁定 `account_instance` 的店铺行，脚本提供 `SELECT (store_id)` 和 PostgreSQL 行锁所需的 `UPDATE (singleton)`。恢复角色可插入专用恢复记录和事件，并从 `RETURNING` 读取事件编号。
+
+迁移 0007 和 0008 分别添加供应商尝试表和资产写入意图表。重新执行授权脚本后，Web 和 Worker 使用运行角色记录提交与轮询回执。资产对账可读取并锁定意图、更新下次检查时间，在索引落库后清理已完成的意图。账号恢复角色的权限保留在账号与审计范围。 [受限角色演练](../scripts/testing/README.md#deployment-roles)
 
 ## 备份与恢复演练
 

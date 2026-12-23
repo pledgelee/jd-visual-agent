@@ -1,16 +1,18 @@
 """Verify the documented PostgreSQL grants using separate fixture logins."""
 
+from contextlib import closing
 import os
 from pathlib import Path
 import subprocess
 import sys
 from unittest.mock import patch
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from psycopg2.errors import InsufficientPrivilege
 
-from backend.store import Store
+from backend.store import StorageUnavailable, Store
 from scripts.testing.local_services import DATABASE, LOOPBACK, MIGRATION_ROLE, RECOVERY_ROLE, RUNTIME_ROLE
 
 
@@ -110,6 +112,81 @@ def account_client():
     return TestClient(create_app(), base_url=ORIGIN, headers={"Origin": ORIGIN})
 
 
+def check_provider_receipts():
+    store = Store()
+    worker = "fixture-worker"
+    remote_id = "fixture-remote-job"
+    job, created = store.create_job({"project_id": "fixture"}, str(uuid4()), "fixture-payload")
+    job_id = job["id"]
+    assert created and store.claim(worker)["id"] == job_id
+    store.prepare_job_submission(job_id, worker)
+    dispatch_id = store.begin_job_dispatch(job_id, worker)
+    store.record_submission_receipt(job_id, dispatch_id, "pending", remote_id, {"images": 1})
+    job = store.job(job_id)
+    assert job["dispatch_receipt_status"] == "pending"
+    assert job["remote_id"] == remote_id and job["remote_pollable"] and job["usage"] == {"images": 1}
+
+    assert store.update_job(job_id, "waiting", worker_id=worker)
+    with store.database() as connection, connection.cursor() as cursor:
+        cursor.execute("UPDATE generation_jobs SET lease_until=now() WHERE id=%s", (job_id,))
+    assert store.claim(worker)["id"] == job_id
+    poll_id = store.begin_job_poll(job_id, worker, remote_id)
+    store.record_poll_receipt(job_id, poll_id, "succeeded", {"images": 1})
+    assert store.update_job(job_id, "succeeded", worker_id=worker)
+
+    with store.database() as connection, connection.cursor() as cursor:
+        cursor.execute("""
+            SELECT id::text, kind, receipt_status
+            FROM generation_provider_attempts WHERE job_id=%s ORDER BY kind
+        """, (job_id,))
+        assert cursor.fetchall() == [(poll_id, "poll", "succeeded"), (dispatch_id, "submit", "pending")]
+        cursor.execute("""
+            SELECT action FROM events WHERE object_id=%s AND action IN ('submitted', 'responded') ORDER BY id
+        """, (job_id,))
+        assert cursor.fetchall() == [("submitted",), ("responded",), ("responded",)]
+
+
+def check_asset_intent(private):
+    store = Store()
+    asset_id = str(uuid4())
+    object_key = f"qa/{asset_id}.txt"
+    content = b"synthetic asset pending reconciliation\n"
+    mime = "text/plain"
+    with patch.dict(os.environ, {"MINIO_PRIVATE_BUCKET": f"{private}-missing"}):
+        try:
+            store.save_asset(asset_id, object_key, mime, content)
+        except StorageUnavailable:
+            pass
+        else:
+            raise AssertionError("Expected the initial asset write to fail")
+
+    with (
+        patch.dict(os.environ, {"MINIO_PRIVATE_BUCKET": private}),
+        closing(store.s3()) as s3,
+    ):
+        assert store.asset(asset_id) is None
+        with store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT check_after FROM generation_asset_intents WHERE id=%s", (asset_id,))
+            original_check, = cursor.fetchone()
+
+        store.reconcile_asset_intent()
+        with store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT check_after FROM generation_asset_intents WHERE id=%s", (asset_id,))
+            next_check, = cursor.fetchone()
+            assert next_check > original_check
+            cursor.execute("UPDATE generation_asset_intents SET check_after=now() WHERE id=%s", (asset_id,))
+
+        # Model a completed object write whose asset transaction did not commit.
+        s3.put_object(Bucket=private, Key=object_key, Body=content, ContentType=mime)
+        store.reconcile_asset_intent()
+        asset = store.asset(asset_id)
+        assert (asset["storage_location"], asset["object_key"]) == ("private", object_key)
+        assert store.read_asset(asset) == content
+        with store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT 1 FROM generation_asset_intents WHERE id=%s", (asset_id,))
+            assert cursor.fetchone() is None
+
+
 def check_heartbeat():
     store = Store()
     store.heartbeat("fixture-worker")
@@ -123,9 +200,12 @@ def check_heartbeat():
 
 
 def main():
+    endpoint = urlsplit(os.environ.get("MINIO_ENDPOINT", ""))
     if not (__debug__ and os.environ.get("JD_QA_ROOT") and os.environ.get("PGHOST") == LOOPBACK
-            and os.environ.get("PGDATABASE") == DATABASE and os.environ.get("PGUSER") == RUNTIME_ROLE):
-        raise RuntimeError("Run through local_services.py --deployment-roles with assertions enabled")
+            and os.environ.get("PGDATABASE") == DATABASE and os.environ.get("PGUSER") == RUNTIME_ROLE
+            and endpoint.scheme == "http" and endpoint.port and endpoint.netloc == f"{LOOPBACK}:{endpoint.port}"
+            and os.environ.get("JD_QA_PRIVATE_BUCKET")):
+        raise RuntimeError("Run through local_services.py --deployment-roles with S3Proxy and assertions enabled")
     migration_password = os.environ.pop("JD_QA_MIGRATION_PASSWORD")
     recovery_password = os.environ.pop("JD_QA_RECOVERY_PASSWORD")
     migration_env = dict(os.environ, PGUSER=MIGRATION_ROLE, PGPASSWORD=migration_password)
@@ -150,15 +230,22 @@ def main():
         verify_role(RECOVERY_ROLE, can_create=False)
         deny("SELECT action FROM events")
         deny("SELECT * FROM generation_jobs")
+        deny("SELECT id FROM generation_provider_attempts")
+        deny("SELECT id FROM generation_asset_intents")
         deny("UPDATE users SET role = role WHERE false")
 
+    check_provider_receipts()
+    check_asset_intent(os.environ["JD_QA_PRIVATE_BUCKET"])
+    deny("DELETE FROM generation_provider_attempts WHERE false")
+    deny("UPDATE generation_asset_intents SET content_digest = content_digest WHERE false")
     check_accounts(recovery_env)
     check_heartbeat()
     with patch.dict(os.environ, migration_env, clear=True), Store().database() as connection:
         with connection.cursor() as cursor:
             cursor.execute("SELECT database_role, reason FROM owner_recoveries")
             assert cursor.fetchall() == [(RECOVERY_ROLE, "forgotten_password")]
-    print("Restricted PostgreSQL login grants passed for migration, accounts, audit, owner recovery and heartbeat.")
+    print("Restricted PostgreSQL grants passed for provider receipts, asset reconciliation, accounts, "
+          "audit, owner recovery and heartbeat.")
 
 
 if __name__ == "__main__":
