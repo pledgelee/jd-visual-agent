@@ -261,10 +261,11 @@ def migrate(runtime, legacy):
         print(result.stdout.strip(), flush=True)
     runtime.db.check_schema()
     if not legacy:
-        assert runtime.db.jobs() == []
+        assert runtime.db.jobs(include_legacy=True) == []
         return
 
-    assert [(job["id"], job["status"], job["remote_id"], job["usage"]) for job in sorted(runtime.db.jobs(), key=lambda job: job["id"])] == [
+    jobs = sorted(runtime.db.jobs(include_legacy=True), key=lambda job: job["id"])
+    assert [(job["id"], job["status"], job["remote_id"], job["usage"]) for job in jobs] == [
         ("qa-legacy-success", "succeeded", "qa-remote-success", {"images": 1}),
         ("qa-legacy-uncertain", "uncertain", "qa-remote-uncertain", {}),
     ]

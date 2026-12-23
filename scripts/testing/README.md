@@ -71,6 +71,16 @@ $driver = @($py, '-X', 'utf8', '-B', '-m', 'scripts.testing.t31_runtime_acceptan
 
 进程重启采用 Windows 强制退出。心跳过期以临时数据库中的时间戳推进验证。此套件覆盖 S3 兼容接口和合成供应商，正式环境的 MinIO 策略、TLS、团队账号和费用对账另行验收。
 
+### T-31 协调备份恢复
+
+沿用上文的工具路径。PostgreSQL 的 `bin` 目录还需包含同版本的 `pg_dump.exe` 和 `pg_restore.exe`。
+
+```powershell
+& $py -X utf8 -B -m scripts.testing.t31_backup_acceptance @services
+```
+
+驱动在源夹具停止 Web 和 Worker 后备份数据库、分桶对象、合成供应商配置和响应缓存，再启动全新的 PostgreSQL 与 S3Proxy 还原。它校验迁移历史、旧任务及对象、私有文件摘要与匿名访问拒绝，通过回环 HTTPS 登录恢复保存失败的原任务，并核对原上游编号、用量、幂等结果和零次新增供应商调用。备份与数据均为临时合成样本。目标主机的备份权限、实际 MinIO 策略、正式素材包和费用账本还需对应环境与业务验收。
+
 <a id="deployment-roles"></a>
 
 ## 部署权限与入口验证
