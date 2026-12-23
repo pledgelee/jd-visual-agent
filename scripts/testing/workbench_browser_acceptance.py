@@ -97,16 +97,20 @@ def verify_persistence(root):
         ("submit", "qa-authorized-model"), ("submit", "qa-simulated-model"),
     ], events
     with Store().database() as connection, connection.cursor() as cursor:
-        cursor.execute("""SELECT u.role, j.status, j.authorization_id IS NOT NULL, j.authorization_consumed,
-                                 j.project_id_uuid IS NOT NULL
+        cursor.execute("""SELECT j.request->>'provider_id', u.role, j.status, j.project_id_uuid IS NOT NULL,
+                                 j.authorization_consumed, a.project_id=j.project_id_uuid,
+                                 approver.role, a.used_calls, a.used_images
                           FROM generation_jobs j JOIN users u ON u.id=j.requested_by
-                          ORDER BY u.role""")
+                          LEFT JOIN execution_authorizations a ON a.id=j.authorization_id
+                          LEFT JOIN users approver ON approver.id=a.approved_by
+                          ORDER BY j.request->>'provider_id'""")
         assert cursor.fetchall() == [
-            ("operator", "succeeded", False, False, True), ("owner", "succeeded", True, True, True),
+            ("qa-authorized", "operator", "succeeded", True, True, True, "owner", 1, 2),
+            ("qa-simulated", "operator", "succeeded", True, False, None, None, None, None),
         ]
         cursor.execute("SELECT DISTINCT storage_location FROM generation_assets")
         assert cursor.fetchall() == [("private",)]
-    print("PostgreSQL and provider log confirm two project-bound jobs, one authorized dispatch, and private assets.")
+    print("PostgreSQL and provider log confirm two operator jobs, one owner grant charged once for two images, and private assets.")
 
 
 def run(root, browser, evidence):
