@@ -401,6 +401,43 @@ class PermissionApiTests(unittest.TestCase):
         self.assertEqual(operator.post("/api/auth/logout", json={}).status_code, 200)
         self.assertEqual(operator.get("/api/jobs").status_code, 401)
 
+    def test_project_operator_can_read_uploaded_asset_and_created_job(self):
+        self.generation()
+        project = self.project()
+        operator, operator_id = self.operator()
+        membership = f"/api/projects/{project}/members"
+        self.assertEqual(self.owner.post(membership, json={"user_id": operator_id}).status_code, 201)
+
+        png = image_bytes()
+        upload = operator.post(f"/api/assets?project_id={project}", content=png)
+        self.assertEqual(upload.status_code, 201, upload.text)
+        asset_url = upload.json()["url"]
+        grant = self.grant(project)
+        created = operator.post("/api/jobs", json=self.job_input(project, grant, idempotency_key=str(uuid4())))
+        self.assertEqual(created.status_code, 202, created.text)
+        job = created.json()["job"]
+        job_url = f"/api/jobs/{job['id']}"
+
+        with self.subTest(resource="asset"):
+            preview = operator.get(asset_url)
+            self.assertEqual(preview.status_code, 200, preview.text)
+            self.assertEqual(preview.headers["Content-Type"], "image/png")
+            self.assertEqual(preview.content, png)
+            download = operator.get(asset_url, params={"download": "true"})
+            self.assertEqual(download.status_code, 200)
+            self.assertTrue(download.headers["Content-Disposition"].startswith("attachment;"))
+            self.assertEqual(download.content, png)
+
+        with self.subTest(resource="job"):
+            detail = operator.get(job_url)
+            self.assertEqual(detail.status_code, 200, detail.text)
+            self.assertEqual(detail.json(), job)
+
+        self.assertEqual(self.owner.delete(f"{membership}/{operator_id}").status_code, 200)
+        for url in (asset_url, job_url):
+            with self.subTest(url=url):
+                self.assertEqual(operator.get(url).status_code, 404)
+
     def test_review_and_owner_adoption_cannot_forge_actor_or_source(self):
         project = self.project()
         operator, operator_id = self.operator()

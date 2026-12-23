@@ -170,6 +170,14 @@ def create_app() -> FastAPI:
             if accounts.authenticate(cookie):
                 return accounts.access()
 
+    def project_record_visible(access, record: dict) -> bool:
+        if access is None:
+            return False
+        if access.role == "owner":
+            return True
+        project_id = record.get("project_id_uuid")
+        return project_id is not None and uuid.UUID(str(project_id)) in access.project_ids
+
     def enforce(request: Request, action: str, resource=None):
         if not server:
             return None
@@ -479,8 +487,7 @@ def create_app() -> FastAPI:
         if not record:
             raise HTTPException(404, "任务不存在")
         access = current_access(request) if server else None
-        if server and access.role != "owner" and (
-                not record.get("project_id_uuid") or record["project_id_uuid"] not in access.project_ids):
+        if server and not project_record_visible(access, record):
             raise HTTPException(404, "任务不存在")
         access = enforce(request, "job.read", record) if server else None
         return public_job(record, access)
@@ -631,12 +638,9 @@ def create_app() -> FastAPI:
         if not record:
             raise HTTPException(404, "素材不存在")
         access = current_access(request) if server else None
-        if server and access.role != "owner" and (
-                not record.get("project_id_uuid") or record["project_id_uuid"] not in access.project_ids):
+        if server and not project_record_visible(access, record):
             raise HTTPException(404, "素材不存在")
         access = enforce(request, "asset.download" if download else "asset.read", record) if server else None
-        if server and not record.get("project_id_uuid") and access.role != "owner":
-            raise HTTPException(404, "素材不存在")
         extension = MEDIA_EXTENSIONS[record["mime"]]
         headers = {"Content-Disposition": f'attachment; filename="{asset_id}.{extension}"'} if download else {}
         return Response(store.read_asset(record), media_type=record["mime"], headers=headers)
