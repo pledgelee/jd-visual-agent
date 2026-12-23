@@ -71,14 +71,20 @@ $driver = @($py, '-X', 'utf8', '-B', '-m', 'scripts.testing.t31_runtime_acceptan
 
 进程重启采用 Windows 强制退出。心跳过期以临时数据库中的时间戳推进验证。此套件覆盖 S3 兼容接口和合成供应商，正式环境的 MinIO 策略、TLS、团队账号和费用对账另行验收。
 
+<a id="deployment-roles"></a>
+
 ## 部署权限与入口验证
 
-`--deployment-roles` 创建独立的迁移、运行与恢复登录，子命令默认使用受限的运行登录。临时数据库的初始管理登录仅用于夹具建库、创建角色和配置 schema。验证使用同一份部署授权 SQL，检查建店、邀请、成员列表、审计、负责人密码恢复、心跳，以及运行和恢复角色的拒绝场景。带 `--legacy` 的演练在受限迁移角色下从旧表升级。 [部署说明](../../deploy/README.md)
+`--deployment-roles` 创建独立的迁移、运行与恢复登录，子命令默认使用受限的运行登录。临时数据库的初始管理登录用于夹具建库、创建角色和配置 schema。验证使用部署授权 SQL，检查建店、邀请、成员列表、审计、负责人密码恢复、心跳，以及运行和恢复角色的拒绝场景。带 `--legacy` 的演练在受限迁移角色下从旧表升级。 [部署说明](../../deploy/README.md)
+
+使用上节的 `$services` 启动 PostgreSQL 和 S3Proxy。夹具通过 Store 写入模拟提交与轮询的回执，核对远程任务号及审计阶段。对资产写入中断，夹具检查待对账意图的重新调度，再写入合成对象并核对索引、对象内容和意图清理。
 
 ```powershell
-& $py -X utf8 -B $fixture --pg-bin $pg --deployment-roles -- $py -X utf8 -B -m scripts.testing.deployment_roles
-& $py -X utf8 -B $fixture --pg-bin $pg --deployment-roles --legacy -- $py -X utf8 -B -m scripts.testing.deployment_roles
+& $py -X utf8 -B $fixture @services --deployment-roles -- $py -X utf8 -B -m scripts.testing.deployment_roles
+& $py -X utf8 -B $fixture @services --deployment-roles --legacy -- $py -X utf8 -B -m scripts.testing.deployment_roles
 ```
+
+2026-12-23 在 PostgreSQL 17.12 和 S3Proxy 4.3.0 的隔离夹具中执行两条命令。空库初始化和旧表升级均通过，迁移历史覆盖 0001 至 0008，回执写入、意图对账和清理均由非超级用户运行角色完成。
 
 使用 Windows 版 Nginx 和 OpenSSL 检查发布入口。将 `$nginx` 和 `$openssl` 指向可执行文件。夹具复用 Web 单元中的启动命令和 Nginx 配置模板，替换为回环端口和临时证书，验证 HTTP 重定向、HTTPS 代理、模型路由和前端资源。
 

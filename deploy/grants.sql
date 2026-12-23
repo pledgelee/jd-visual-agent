@@ -6,7 +6,13 @@ GRANT USAGE ON SEQUENCE public.event_ids TO jd_visual_runtime, jd_visual_recover
 
 GRANT SELECT ON public.migration_history TO jd_visual_runtime;
 GRANT SELECT, INSERT, UPDATE ON public.generation_jobs TO jd_visual_runtime;
+GRANT SELECT (id, job_id, kind, receipt_status), INSERT (id, job_id, kind, remote_id),
+    UPDATE (receipt_status, remote_id, usage)
+    ON public.generation_provider_attempts TO jd_visual_runtime;
 GRANT SELECT, INSERT ON public.generation_assets TO jd_visual_runtime;
+GRANT SELECT, DELETE, INSERT (id, job_id, storage_location, object_key, mime, byte_size, content_digest, metadata),
+    UPDATE (check_after)
+    ON public.generation_asset_intents TO jd_visual_runtime;
 GRANT SELECT, INSERT, DELETE ON public.generation_worker_heartbeats TO jd_visual_runtime;
 GRANT UPDATE (seen_at) ON public.generation_worker_heartbeats TO jd_visual_runtime;
 -- Callers access event partitions through the parent table.
