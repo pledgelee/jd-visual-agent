@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 import uuid
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 import psycopg2
@@ -311,7 +311,9 @@ def create_app() -> FastAPI:
         return Response(store.read_asset(record), media_type=record["mime"], headers=headers)
 
     @app.get("/")
-    def prototype():
+    def site_root():
+        if server:
+            return RedirectResponse("/app")
         return FileResponse(ROOT / "docs/京东新品视觉智能体-V1产品原型.html")
 
     frontend_build = ROOT / "frontend/dist"
