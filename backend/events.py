@@ -41,6 +41,9 @@ class AuditAction(StrEnum):
     CHARGE_RECORDED = "charge_recorded"
     BILLING_RECONCILED = "billing_reconciled"
     EXPORT_DOWNLOAD_ISSUED = "export_download_issued"
+    PERMISSION_DENIED = "permission_denied"
+    AUTHORIZATION_DENIED = "authorization_denied"
+    AUTHORIZATION_REVOKED = "authorization_revoked"
 
 
 class AuditOutcome(StrEnum):
@@ -124,6 +127,8 @@ class ErrorCode(StrEnum):
     INVALID_TRANSFER_TARGET = "invalid_transfer_target"
     TRANSFER_PENDING = "transfer_pending"
     TRANSFER_UNAVAILABLE = "transfer_unavailable"
+    PROJECT_ACCESS_DENIED = "project_access_denied"
+    AUTHORIZATION_INVALID = "authorization_invalid"
 
 
 class EventKind(StrEnum):

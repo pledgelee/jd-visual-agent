@@ -5,13 +5,14 @@ import logging
 import os
 import secrets
 import threading
+from datetime import datetime, timezone
 from urllib.parse import urlsplit
 import uuid
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 import psycopg2
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.concurrency import run_in_threadpool
@@ -24,6 +25,7 @@ from backend.media import MAX_IMAGE_BYTES, MEDIA_EXTENSIONS, inspect_image
 from backend.migrations import SchemaMismatch
 from backend.providers.base import is_simulated_provider
 from backend.providers.registry import ProviderRegistry
+from backend.permissions import PermissionDenied, allowed_actions, require_permission
 from backend.settings import ROOT, generation_storage, load_providers, runtime_data_dir, server_mode
 from backend.store import StorageUnavailable, Store
 from backend.worker import Worker, response_path
@@ -51,7 +53,43 @@ class JobInput(BaseModel):
     quality: str = Field(default="low", max_length=50)
     count: int = Field(default=1, ge=1, le=4)
     reference_asset_id: uuid.UUID | None = None
+    authorization_id: uuid.UUID | None = None
     idempotency_key: uuid.UUID
+
+
+class ApprovalInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    approval_type: str = Field(pattern="^(operator_review|owner_adoption|fact_final|creative_final|budget_final|artifact_final|conflict_resolution|optional_exclusion)$")
+    target_type: str = Field(min_length=1, max_length=64)
+    target_id: uuid.UUID
+    target_version: int | None = Field(default=None, gt=0)
+    source_approval_id: uuid.UUID | None = None
+    decision: str = Field(default="pending", pattern="^(pending|approved|rejected)$")
+    reason: str | None = Field(default=None, max_length=4000)
+
+
+class AuthorizationInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    provider_id: str = Field(min_length=1, max_length=64)
+    model: str = Field(min_length=1, max_length=200)
+    modality: str = Field(pattern="^(image|video)$")
+    operation: str = Field(pattern="^(generate|edit)$")
+    size: str = Field(min_length=1, max_length=50)
+    quality: str = Field(min_length=1, max_length=50)
+    max_calls: int = Field(gt=0, le=1000000)
+    max_images: int = Field(gt=0, le=1000000)
+    expires_at: AwareDatetime
+    scope: dict = Field(default_factory=dict)
+
+
+class ProjectInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=200)
+
+
+class ProjectMemberInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    user_id: uuid.UUID
 
 
 def create_app() -> FastAPI:
@@ -132,6 +170,23 @@ def create_app() -> FastAPI:
             if accounts.authenticate(cookie):
                 return accounts.access()
 
+    def enforce(request: Request, action: str, resource=None):
+        if not server:
+            return None
+        access = current_access(request)
+        try:
+            return require_permission(access, action, resource)
+        except PermissionDenied as error:
+            if access and resource:
+                store.record_permission_denial(
+                    request_id=request_id_for(request), access=access, action=action,
+                    project_id=((resource or {}).get("project_id_uuid") or (resource or {}).get("project_id"))
+                    if isinstance(resource, dict) else None,
+                    job_id=(resource or {}).get("id") if isinstance(resource, dict) else None,
+                    reason=error.reason,
+                )
+            raise HTTPException(error.status, error.message)
+
     @app.middleware("http")
     async def local_access(request: Request, call_next):
         request_id = diagnostic_id(request)
@@ -140,7 +195,7 @@ def create_app() -> FastAPI:
         origin = request.headers.get("origin")
         own_origin = public_origin or str(request.base_url).rstrip("/")
         file_health_check = not server and path == "/api/health" and not write and origin == "null"
-        workbench = path.startswith(("/api/jobs", "/api/assets", "/api/models", "/api/session",
+        workbench = path.startswith(("/api/jobs", "/api/assets", "/api/models", "/api/session", "/api/projects",
                                      "/generation")) and not path.endswith("/events")
         response = None
         if not write and origin and origin != own_origin and not file_health_check:
@@ -150,8 +205,6 @@ def create_app() -> FastAPI:
                 access = await run_in_threadpool(current_access, request)
                 if not access:
                     raise HTTPException(401, "请先登录")
-                if access.role != "owner":
-                    raise HTTPException(403, "当前账号无权访问独立工作台")
                 if write and not valid_write(request):
                     raise HTTPException(403, "请刷新页面后重试")
             except HTTPException as error:
@@ -177,8 +230,11 @@ def create_app() -> FastAPI:
             response.headers.setdefault("Cache-Control", "no-store")
         return response
 
-    def public_asset(asset: dict) -> dict:
-        return {"id": asset["id"], "mime": asset["mime"], "byte_size": asset["byte_size"], "metadata": asset["metadata"], "url": "/api/assets/" + asset["id"]}
+    def public_asset(asset: dict, access=None) -> dict:
+        actions, reasons = allowed_actions(access, asset)
+        return {"id": asset["id"], "mime": asset["mime"], "byte_size": asset["byte_size"],
+                "metadata": asset["metadata"], "url": "/api/assets/" + asset["id"],
+                "allowed_actions": actions, "denial_reasons": reasons}
 
     def has_cached_response(job_id: str) -> bool:
         try:
@@ -187,13 +243,15 @@ def create_app() -> FastAPI:
             return False
         return response_path(data_dir, cache_id).is_file()
 
-    def public_job(job: dict) -> dict:
+    def public_job(job: dict, access=None) -> dict:
+        actions, reasons = allowed_actions(access, job)
         return {
             "id": job["id"], "project_id": job["project_id"], "status": job["status"],
             "request": {key: value for key, value in job["request"].items() if key not in ("provider_base_url", "adapter")},
             "remote_id": job["remote_id"], "usage": job["usage"], "error": job["error"],
             "created_at": job["created_at"], "updated_at": job["updated_at"],
-            "assets": [public_asset(asset) for asset in store.assets(job["id"])],
+            "assets": [public_asset(asset, access) for asset in store.assets(job["id"])],
+            "allowed_actions": actions, "denial_reasons": reasons,
             "can_recover": job["status"] in ("save_failed", "uncertain") and (
                 job.get("remote_pollable") or has_cached_response(job["id"])
             ),
@@ -223,22 +281,181 @@ def create_app() -> FastAPI:
 
     @app.get("/api/session")
     def session(request: Request):
-        return {"token": session_csrf(request.cookies["jd_session"]) if server else csrf_token}
+        access = enforce(request, "model.read") if server else None
+        result = {"token": session_csrf(request.cookies["jd_session"]) if server else csrf_token}
+        actions, reasons = allowed_actions(access)
+        result.update({"allowed_actions": actions, "denial_reasons": reasons})
+        return result
 
     @app.get("/api/models")
-    def models(refresh: bool = False):
-        return registry.catalog(refresh)
+    def models(request: Request, refresh: bool = False):
+        access = enforce(request, "model.read") if server else None
+        result = registry.catalog(refresh)
+        actions, reasons = allowed_actions(access)
+        result.update({"allowed_actions": actions, "denial_reasons": reasons})
+        return result
+
+    @app.post("/api/projects", status_code=201, dependencies=[Depends(require_schema)])
+    def create_project(payload: ProjectInput, request: Request):
+        access = enforce(request, "project.manage") if server else None
+        if not server:
+            raise HTTPException(403, "本机模式不提供正式项目")
+        try:
+            project = store.create_project(
+                store_id=str(access.store_id), created_by=str(access.user_id), name=payload.name,
+                request_id=request_id_for(request),
+            )
+        except psycopg2.errors.UniqueViolation:
+            raise HTTPException(409, "项目名称已存在") from None
+        return {"project": project, "allowed_actions": allowed_actions(access, project)[0]}
+
+    @app.get("/api/projects", dependencies=[Depends(require_schema)])
+    def list_projects(request: Request):
+        access = current_access(request) if server else None
+        if not server:
+            raise HTTPException(403, "本机模式不提供正式项目")
+        if not access:
+            raise HTTPException(401, "请先登录")
+        project_ids = None if access.role == "owner" else access.project_ids
+        projects = store.projects(store_id=str(access.store_id), project_ids=project_ids)
+        return {"projects": [
+            {**project, "allowed_actions": allowed_actions(access, project)[0],
+             "denial_reasons": allowed_actions(access, project)[1]} for project in projects
+        ]}
+
+    @app.post("/api/projects/{project_id}/members", status_code=201, dependencies=[Depends(require_schema)])
+    def add_project_member(project_id: uuid.UUID, payload: ProjectMemberInput, request: Request):
+        access = enforce(request, "project.manage", {"project_id": project_id}) if server else None
+        if not server:
+            raise HTTPException(403, "本机模式不提供正式项目")
+        try:
+            member = store.add_project_member(
+                store_id=str(access.store_id), project_id=str(project_id), user_id=str(payload.user_id),
+                actor_id=str(access.user_id), request_id=request_id_for(request),
+            )
+        except (ValueError, psycopg2.errors.ForeignKeyViolation):
+            raise HTTPException(404, "成员或项目不存在") from None
+        return {"member": member}
+
+    @app.delete("/api/projects/{project_id}/members/{user_id}", dependencies=[Depends(require_schema)])
+    def remove_project_member(project_id: uuid.UUID, user_id: uuid.UUID, request: Request):
+        access = enforce(request, "project.manage", {"project_id": project_id}) if server else None
+        if not server:
+            raise HTTPException(403, "本机模式不提供正式项目")
+        if not store.remove_project_member(
+                store_id=str(access.store_id), project_id=str(project_id), user_id=str(user_id),
+                actor_id=str(access.user_id), request_id=request_id_for(request),
+        ):
+            raise HTTPException(404, "成员不存在")
+        return {"removed": True}
+
+    @app.post("/api/projects/{project_id}/authorizations", status_code=201, dependencies=[Depends(require_schema)])
+    def create_authorization(project_id: uuid.UUID, payload: AuthorizationInput, request: Request):
+        access = enforce(request, "approval.budget", {"project_id": project_id}) if server else None
+        if not server:
+            raise HTTPException(403, "本机模式不接受正式调用授权")
+        if payload.expires_at <= datetime.now(timezone.utc):
+            raise HTTPException(422, "授权有效期必须在未来")
+        if access.role != "owner":
+            raise HTTPException(403, "仅店铺负责人可批准调用授权")
+        values = payload.model_dump(mode="json")
+        try:
+            authorization = store.create_execution_authorization(
+                store_id=str(access.store_id), project_id=str(project_id), approved_by=str(access.user_id), values=values,
+                request_id=request_id_for(request),
+            )
+        except psycopg2.errors.ForeignKeyViolation:
+            raise HTTPException(404, "项目不存在") from None
+        return {"authorization": authorization, "allowed_actions": ["job.create", "worker.execute"]}
+
+    @app.post("/api/projects/{project_id}/authorizations/{authorization_id}/revoke", dependencies=[Depends(require_schema)])
+    def revoke_authorization(project_id: uuid.UUID, authorization_id: uuid.UUID, request: Request):
+        access = enforce(request, "approval.budget", {"project_id": project_id}) if server else None
+        if not server:
+            raise HTTPException(403, "本机模式不提供正式调用授权")
+        if not store.revoke_execution_authorization(
+                store_id=str(access.store_id), project_id=str(project_id), authorization_id=str(authorization_id),
+                actor_id=str(access.user_id),
+                request_id=request_id_for(request),
+        ):
+            raise HTTPException(404, "授权不存在或已失效")
+        return {"status": "revoked", "authorization_id": str(authorization_id)}
+
+    @app.post("/api/projects/{project_id}/approvals", status_code=201, dependencies=[Depends(require_schema)])
+    def create_approval(project_id: uuid.UUID, payload: ApprovalInput, request: Request):
+        action = "review.submit" if payload.approval_type == "operator_review" else "approval.final"
+        access = enforce(request, action, {"project_id": project_id}) if server else None
+        if not server:
+            raise HTTPException(403, "本机模式不接受正式审批")
+        if payload.approval_type == "operator_review":
+            if payload.decision != "pending":
+                raise HTTPException(403, "运营初审必须先提交待负责人采纳")
+            decided_by = None
+        else:
+            if access.role != "owner":
+                raise HTTPException(403, "最终确认仅负责人可执行")
+            if payload.decision == "pending":
+                raise HTTPException(422, "负责人决定必须明确通过或驳回")
+            if payload.approval_type == "owner_adoption":
+                if not payload.source_approval_id:
+                    raise HTTPException(422, "负责人采纳必须引用运营初审")
+                source = store.approval(
+                    store_id=str(access.store_id), project_id=str(project_id),
+                    approval_id=str(payload.source_approval_id),
+                )
+                if (not source or source["approval_type"] != "operator_review" or source["decision"] != "pending"
+                        or source["adopted_at"] is not None
+                        or source["target_type"] != payload.target_type
+                        or str(source["target_id"]) != str(payload.target_id)
+                        or source["target_version"] != payload.target_version):
+                    raise HTTPException(409, "app-source-invalid")
+            decided_by = str(access.user_id)
+        values = payload.model_dump(mode="json")
+        try:
+            approval = store.create_approval(
+                store_id=str(access.store_id), project_id=str(project_id), submitted_by=str(access.user_id),
+                values=values, decided_by=decided_by, request_id=request_id_for(request),
+            )
+        except psycopg2.errors.ForeignKeyViolation:
+            raise HTTPException(404, "项目不存在") from None
+        except ValueError as error:
+            if str(error) == "source_approval_unavailable_store":
+                raise HTTPException(409, "运营初审不存在或已被处理") from None
+            raise
+        return {"approval": approval, "allowed_actions": allowed_actions(access, {"project_id": project_id})[0]}
+
+    @app.get("/api/projects/{project_id}/approvals", dependencies=[Depends(require_schema)])
+    def list_approvals(project_id: uuid.UUID, request: Request):
+        access = enforce(request, "project.read", {"project_id": project_id}) if server else None
+        if not server:
+            raise HTTPException(403, "本机模式不提供正式审批")
+        return {"approvals": store.approvals(store_id=str(access.store_id), project_id=str(project_id)),
+                "allowed_actions": allowed_actions(access, {"project_id": project_id})[0]}
 
     @app.get("/api/jobs", dependencies=[Depends(require_schema)])
-    def jobs():
-        return {"jobs": [public_job(job) for job in store.jobs()]}
+    def jobs(request: Request):
+        access = current_access(request) if server else None
+        if server and not access:
+            raise HTTPException(401, "请先登录")
+        if server and access.role != "owner" and not access.project_ids:
+            raise HTTPException(403, "当前账号尚未加入可访问项目")
+        records = store.jobs(
+            project_ids=None if not server or access.role == "owner" else access.project_ids,
+            include_legacy=not server or access.role == "owner",
+        )
+        return {"jobs": [public_job(job, access) for job in records]}
 
     @app.get("/api/jobs/{job_id}", dependencies=[Depends(require_schema)])
-    def job(job_id: uuid.UUID):
+    def job(job_id: uuid.UUID, request: Request):
         record = store.job(str(job_id))
         if not record:
             raise HTTPException(404, "任务不存在")
-        return public_job(record)
+        access = current_access(request) if server else None
+        if server and access.role != "owner" and (
+                not record.get("project_id_uuid") or record["project_id_uuid"] not in access.project_ids):
+            raise HTTPException(404, "任务不存在")
+        access = enforce(request, "job.read", record) if server else None
+        return public_job(record, access)
 
     @app.post("/api/jobs", status_code=202, dependencies=[Depends(require_schema)])
     def create_job(payload: JobInput, request: Request):
@@ -248,9 +465,30 @@ def create_app() -> FastAPI:
             original = {key: value for key, value in existing["request"].items() if key not in ("provider_base_url", "adapter")}
             if original != data:
                 raise HTTPException(409, "相同请求编号对应了不同参数，请重新建立请求")
-            return {"created": False, "job": public_job(existing)}
-        if server and not is_simulated_provider(registry.providers.get(payload.provider_id)):
-            raise HTTPException(403, "当前服务尚未启用付费调用授权")
+            access = enforce(request, "job.read", existing) if server else None
+            return {"created": False, "job": public_job(existing, access)}
+        simulated = is_simulated_provider(registry.providers.get(payload.provider_id))
+        if server and not simulated and not payload.authorization_id:
+            raise HTTPException(403, "当前付费调用缺少有效的负责人授权")
+        project_uuid = None
+        if payload.project_id:
+            try:
+                project_uuid = uuid.UUID(payload.project_id)
+            except ValueError:
+                if server and not simulated:
+                    raise HTTPException(403, "正式任务必须绑定可见项目")
+        access = enforce(request, "job.create", {"project_id": project_uuid}) if server else None
+        if server and not simulated:
+            authorization = (store.execution_authorization(
+                str(payload.authorization_id), project_id=str(project_uuid), request=data,
+            )[0] if payload.authorization_id and project_uuid else None)
+            if authorization is None:
+                raise HTTPException(403, "当前调用授权无效或超出批准范围")
+        if server and project_uuid is not None:
+            data["project_id_uuid"] = str(project_uuid)
+            data["requested_by"] = str(access.user_id)
+            if payload.authorization_id:
+                data["authorization_id"] = str(payload.authorization_id)
         try:
             model = registry.model(payload.provider_id, payload.model)
         except ValueError as error:
@@ -262,8 +500,11 @@ def create_app() -> FastAPI:
         if not payload.prompt.strip():
             raise HTTPException(400, "请填写生成要求")
         if payload.operation == "edit":
-            if not payload.reference_asset_id or not store.asset(str(payload.reference_asset_id)):
+            reference = store.asset(str(payload.reference_asset_id)) if payload.reference_asset_id else None
+            if not reference:
                 raise HTTPException(400, "图片编辑需要先选择或上传参考图")
+            if server and project_uuid and reference.get("project_id_uuid") not in (None, project_uuid):
+                raise HTTPException(404, "参考素材不存在")
         elif payload.reference_asset_id:
             raise HTTPException(400, "有参考图时请选择图片编辑")
         config = registry.configs[payload.provider_id]
@@ -275,23 +516,32 @@ def create_app() -> FastAPI:
             )
         except ValueError as error:
             raise HTTPException(409, str(error)) from error
-        return {"created": created, "job": public_job(record)}
+        return {"created": created, "job": public_job(record, access)}
 
     @app.post("/api/jobs/{job_id}/cancel", dependencies=[Depends(require_schema)])
-    def cancel(job_id: uuid.UUID):
+    def cancel(job_id: uuid.UUID, request: Request):
+        record = store.job(str(job_id))
+        if not record:
+            raise HTTPException(404, "任务不存在")
+        access = enforce(request, "job.cancel", record) if server else None
         if not store.cancel_job(str(job_id)):
             raise HTTPException(409, "只有尚未执行的任务可取消，已提交请求需等待原结果")
         return {"status": "cancelled"}
 
     @app.post("/api/jobs/{job_id}/recover", dependencies=[Depends(require_schema)])
-    def recover(job_id: uuid.UUID):
+    def recover(job_id: uuid.UUID, request: Request):
+        record = store.job(str(job_id))
+        if not record:
+            raise HTTPException(404, "任务不存在")
+        enforce(request, "job.recover", record) if server else None
         from_cache = has_cached_response(str(job_id))
         if not store.recover_job(str(job_id), from_cache=from_cache):
             raise HTTPException(409, "该任务当前无法恢复，请先核对原任务及供应商使用记录")
         return {"status": "queued", "action": "save_existing_response" if from_cache else "poll_existing_request"}
 
     @app.post("/api/assets", status_code=201, dependencies=[Depends(require_schema)])
-    async def upload_asset(request: Request):
+    async def upload_asset(request: Request, project_id: uuid.UUID | None = None):
+        access = enforce(request, "asset.upload", {"project_id": project_id}) if server else None
         data = bytearray()
         async for chunk in request.stream():
             data.extend(chunk)
@@ -308,13 +558,21 @@ def create_app() -> FastAPI:
         asset = await run_in_threadpool(
             store.save_asset, asset_id, f"generation/references/{asset_id}.{extension}", mime, bytes(data),
             metadata=metadata, storage_location=storage_location,
+            project_id_uuid=str(project_id) if project_id else None,
         )
-        return public_asset(asset)
+        return public_asset(asset, access)
 
     @app.get("/api/assets/{asset_id}", dependencies=[Depends(require_schema)])
-    def asset(asset_id: uuid.UUID, download: bool = False):
+    def asset(asset_id: uuid.UUID, request: Request, download: bool = False):
         record = store.asset(str(asset_id))
         if not record:
+            raise HTTPException(404, "素材不存在")
+        access = current_access(request) if server else None
+        if server and access.role != "owner" and (
+                not record.get("project_id_uuid") or record["project_id_uuid"] not in access.project_ids):
+            raise HTTPException(404, "素材不存在")
+        access = enforce(request, "asset.download" if download else "asset.read", record) if server else None
+        if server and not record.get("project_id_uuid") and access.role != "owner":
             raise HTTPException(404, "素材不存在")
         extension = MEDIA_EXTENSIONS[record["mime"]]
         headers = {"Content-Disposition": f'attachment; filename="{asset_id}.{extension}"'} if download else {}

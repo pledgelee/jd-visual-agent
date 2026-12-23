@@ -101,8 +101,26 @@ class Accounts:
             raise Refused(401, "login_required", "请先登录")
 
     def access(self):
+        if self.actor["role"] == "owner":
+            rows = self.one("SELECT COALESCE(array_agg(id), ARRAY[]::uuid[]) AS ids FROM projects WHERE store_id=%s AND status='active'", self.store_id)
+        else:
+            rows = self.one("""
+                SELECT COALESCE(array_agg(project_id), ARRAY[]::uuid[]) AS ids
+                FROM project_members
+                WHERE store_id=%s AND user_id=%s AND status='active'
+            """, self.store_id, self.actor["id"])
+        raw_ids = rows["ids"] or []
+        if isinstance(raw_ids, str):
+            raw_ids = raw_ids.strip("{}").split(",") if raw_ids.strip("{}") else []
+        project_ids = frozenset()
+        for value in raw_ids:
+            try:
+                project_ids = project_ids | {UUID(str(value))}
+            except (TypeError, ValueError):
+                continue
         return EventAccess(user_id=UUID(self.actor["id"]), store_id=UUID(self.store_id),
-                           role=self.actor["role"], reauthenticated=self.actor["recent"])
+                           role=self.actor["role"], project_ids=project_ids,
+                           reauthenticated=self.actor["recent"])
 
     def pending_transfer(self):
         return self.one("""SELECT id,owner_id,target_id FROM owner_transfer_requests

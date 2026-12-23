@@ -1,6 +1,7 @@
 """Verify the documented PostgreSQL grants using separate fixture logins."""
 
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import subprocess
@@ -87,6 +88,38 @@ def check_accounts(recovery_env):
         members = checked_json(owner.get("/api/members"))["members"]
         active = next(member for member in members if member["id"] == invitation["member"]["id"])
         assert active["status"] == "active"
+        project = checked_json(owner.post("/api/projects", headers=headers, json={"name": "权限夹具项目"}), 201)["project"]
+        checked_json(owner.post(f"/api/projects/{project['id']}/members", headers=headers,
+                                json={"user_id": active["id"]}), 201)
+        operator_identity = public_write(operator, "/api/auth/login", {
+            "username": "operator", "password": "fixture-member-password",
+        })
+        operator_headers = {"X-JD-Session": operator_identity["csrf_token"]}
+        target_id = str(uuid4())
+        review = checked_json(operator.post(f"/api/projects/{project['id']}/approvals", headers=operator_headers,
+                                            json={"approval_type": "operator_review", "target_type": "asset",
+                                                  "target_id": target_id, "target_version": 1}), 201)
+        checked_json(owner.post(f"/api/projects/{project['id']}/approvals", headers=headers, json={
+            "approval_type": "owner_adoption", "target_type": "asset", "target_id": target_id,
+            "target_version": 1, "source_approval_id": review["approval"]["id"], "decision": "approved",
+        }), 201)
+        authorization = checked_json(owner.post(f"/api/projects/{project['id']}/authorizations", headers=headers, json={
+            "provider_id": "fixture-provider", "model": "fixture-model", "modality": "image",
+            "operation": "generate", "size": "1024x1024", "quality": "low", "max_calls": 2,
+            "max_images": 2, "expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+        }), 201)["authorization"]
+        store = Store()
+        job, created = store.create_job({
+            "project_id": project["id"], "project_id_uuid": project["id"],
+            "authorization_id": str(authorization["id"]), "provider_id": "fixture-provider",
+            "model": "fixture-model", "modality": "image", "operation": "generate",
+            "prompt": "synthetic", "size": "1024x1024", "quality": "low", "count": 1,
+        }, str(uuid4()), "permission-authorization")
+        assert created and store.claim("permission-worker")["id"] == job["id"]
+        assert store.consume_execution_authorization(job["id"], "permission-worker")[0]
+        checked_json(owner.post(f"/api/projects/{project['id']}/authorizations/{authorization['id']}/revoke",
+                                headers=headers, json={}), 200)
+        assert store.consume_execution_authorization(job["id"], "permission-worker")[0]
         checked_json(owner.post("/api/owner-transfers", headers=headers, json={
             "target_id": active["id"], "expected_version": active["version"],
         }))

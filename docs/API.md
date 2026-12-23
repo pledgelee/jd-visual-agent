@@ -225,3 +225,25 @@
 | <a id="api-30"></a>T-30 | `POST /providers/{id}/terms`、`POST /providers/{id}/prices` | 版本、有效期、核验人、变更影响 |
 | <a id="api-31"></a>T-31 | `GET /health`、`GET /system/health` | 最小身份探测，登录后按权限查看依赖、队列和心跳 |
 | <a id="api-32"></a>T-32 | `POST /deletion-requests`、`POST /exports`、`GET /exports/{id}/download` | 影响范围、删除决定、受保护的内部导出任务与下载审计 |
+
+### T-03 已实现权限契约
+
+以下接口已经接入 T-02 的 HttpOnly 会话 Cookie 和同源 `X-JD-Session` CSRF 证明。服务端从会话读取 `user_id`、店铺角色和当前有效 `project_members`，忽略请求体中的 actor、role、approver 或 project membership 字段。正式写请求在权限中间件和领域策略中分别校验会话、CSRF、项目范围和角色。
+
+| 方法及路径 | 请求要点 | 成功结果 | 主要拒绝 |
+|---|---|---|---|
+| `POST /api/projects` | `{name}`，负责人 | `{project, allowed_actions}`，创建者自动加入项目 | 401/403 |
+| `GET /api/projects` | 会话 | 负责人返回店铺项目，运营只返回 active 成员项目 | 401 |
+| `POST /api/projects/{id}/members` | `{user_id}`，负责人 | `{member}`，同时写成员变更审计 | 403/404 |
+| `DELETE /api/projects/{id}/members/{user_id}` | 负责人 | `{removed:true}`，即时撤销后续对象访问 | 403/404 |
+| `POST /api/projects/{id}/approvals` | `operator_review` 只能 `decision=pending`。`owner_adoption` 必须引用同项目、同目标和同版本的运营初审 | 单独的 `approval` 行和 allowlisted 审计。采纳源记录一次性锁定 | 403/409 |
+| `GET /api/projects/{id}/approvals` | 项目成员或负责人 | 当前项目审批记录和 `allowed_actions` | 403 |
+| `POST /api/projects/{id}/authorizations` | provider、model、modality、operation、size、quality、`max_calls`、`max_images`、未来 `expires_at`、可选 `scope` | 负责人批准的冻结授权 ID、额度和有效期 | 403/422 |
+| `POST /api/projects/{id}/authorizations/{authorization_id}/revoke` | 负责人 | `status=revoked`，写授权撤回审计 | 403/404 |
+| `GET /api/models` | 任一 active 店铺会话 | 模型目录附带 `allowed_actions` 和安全 `denial_reasons` | 401 |
+| `GET /api/jobs`、`GET /api/jobs/{id}` | 负责人全店，运营仅成员项目 | 过滤后的任务、资产、`allowed_actions` 和 `denial_reasons` | 401/403/404 |
+| `POST /api/jobs` | 正式非模拟供应商必须提供负责人批准的 `authorization_id`，且请求参数完全匹配冻结范围 | 任务绑定 `project_id_uuid`、授权、请求人和幂等键 | 403/409 |
+| `POST /api/jobs/{id}/cancel`、`POST /api/jobs/{id}/recover` | 当前项目成员或负责人 | 取消或原响应恢复 | 403/409 |
+| `POST /api/assets?project_id={id}`、`GET /api/assets/{id}` | 上传、读取和 `download=true` 均检查项目对象范围 | 私有对象只返回受保护入口 | 401/403/404 |
+
+Worker 使用独立服务身份。第一次正式提交在派发锁内再次锁定授权并核对撤回、过期和额度。负责人退出浏览器不会撤回已消耗的授权，已派发任务继续保存和轮询。撤回或过期发生在首次派发前时任务失败且不调用供应商。所有允许和拒绝路径均使用服务端 request_id，拒绝审计不写入原始提示词、凭据或上游响应。

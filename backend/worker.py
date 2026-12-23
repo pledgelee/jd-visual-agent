@@ -16,8 +16,9 @@ from backend.media import MEDIA_EXTENSIONS, inspect_output, output_bytes
 from backend.migrations import SchemaMismatch
 from backend.providers.base import GenerationRequest, ProviderError, ProviderResult, is_simulated_provider
 from backend.providers.registry import ProviderRegistry
+from backend.permissions import ServiceIdentity
 from backend.settings import DATA_DIR, generation_storage, load_providers, runtime_data_dir, server_mode
-from backend.store import LeaseLost, Store
+from backend.store import AuthorizationDenied, LeaseLost, Store
 
 
 logger = logging.getLogger("jdvisual.worker")
@@ -34,6 +35,7 @@ class Worker:
         self.data_dir = data_dir
         (data_dir / "responses").mkdir(parents=True, exist_ok=True, mode=0o700)
         self.id = str(uuid.uuid4())
+        self.service_identity = ServiceIdentity(uuid.UUID(self.id))
         self.stop = threading.Event()
 
     def response_path(self, job_id: str) -> Path:
@@ -126,7 +128,17 @@ class Worker:
                             result = self.save_response(job_id, result, attempt_id)
                 else:
                     if server_mode() and not is_simulated_provider(provider):
-                        raise ProviderError("当前服务尚未启用付费调用授权")
+                        if not hasattr(self.store, "consume_execution_authorization"):
+                            raise ProviderError("当前服务尚未启用付费调用授权")
+                        allowed, reason = self.store.consume_execution_authorization(job_id, self.id)
+                        if not allowed:
+                            self.store.record_authorization_denial(job_id, reason or "authorization_invalid")
+                            self.store.update_job(
+                                job_id, "failed", worker_id=self.id,
+                                error="当前调用授权已失效或超出批准范围",
+                                error_code=ErrorCode.AUTHORIZATION_INVALID,
+                            )
+                            return True
                     reference = None
                     if payload.get("reference_asset_id"):
                         asset = self.store.asset(payload["reference_asset_id"])
@@ -171,6 +183,7 @@ class Worker:
                 self.store.save_asset(
                     asset_id, key, mime, content, job_id=job_id, worker_id=self.id,
                     storage_location=job.get("output_storage") or generation_storage(),
+                    project_id_uuid=job.get("project_id_uuid"),
                     metadata={**metadata, "provider_id": payload["provider_id"], "model": payload["model"], "operation": payload["operation"]},
                 )
             self.store.update_job(
@@ -181,6 +194,13 @@ class Worker:
             self.store.update_job(
                 job_id, "uncertain" if error.uncertain else "failed", worker_id=self.id, error=str(error),
                 error_code=ErrorCode.PROVIDER_FAILED,
+            )
+        except AuthorizationDenied:
+            self.store.record_authorization_denial(job_id, "authorization_revoked_before_handoff")
+            self.store.update_job(
+                job_id, "failed", worker_id=self.id,
+                error="当前调用授权已失效或在提交前被撤回",
+                error_code=ErrorCode.AUTHORIZATION_INVALID,
             )
         except LeaseLost:
             logger.warning("Generation job %s no longer belongs to this worker", job_id)

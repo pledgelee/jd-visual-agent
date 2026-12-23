@@ -2035,6 +2035,21 @@ tr:last-child td{border-bottom:0}
 <td>以请求编号关联审计</td>
 <td>记录受控主机恢复操作的运维标识、数据库角色和原因。</td>
 </tr>
+<tr>
+<td><code>projects</code>、<code>project_members</code></td>
+<td>项目属于店铺，成员唯一且可移除</td>
+<td>负责人创建项目并管理运营成员。运营的对象范围来自 active 成员行，不能由请求体伪造。</td>
+</tr>
+<tr>
+<td><code>approvals</code></td>
+<td>目标、版本、提交人和决定；负责人采纳带 <code>source_approval_id</code></td>
+<td><code>operator_review</code> 与 <code>owner_adoption</code> 分开保存。<code>adopted_at</code> 在锁定的源审阅行上一次性写入，重复采纳回滚。</td>
+</tr>
+<tr>
+<td><code>execution_authorizations</code></td>
+<td>服务商、模型、媒体、操作、尺寸、质量、范围、调用/图片上限、已用量、有效期和撤回状态</td>
+<td>仅 active owner 可批准。Worker 派发前持锁复核，<code>used_calls</code> 和 <code>used_images</code> 原子占用。</td>
+</tr>
 </tbody>
 </table></div>
 <p>发布时显式执行迁移，Web 和独立 Worker 校验已应用版本。旧的运行、等待和保存失败记录在升级时解除旧租约。可确认异步的运行或等待任务归入等待，其余归入待核对并保留上游编号和用量。历史 <code>project_id</code> 需要按<a href="#migrations">迁移顺序</a>另行绑定到正式项目。</p>
@@ -2130,7 +2145,8 @@ tr:last-child td{border-bottom:0}
 <ol>
 <li>先盘点现有 <code>generation_jobs</code>、<code>generation_assets</code>、MinIO 对象和本机响应缓存。保留当前任务 ID、上游编号、原请求与错误信息。</li>
 <li>建立 migration_history，备份数据库与生成对象索引，在数据库副本执行迁移并验证现有任务查询和产物读取。</li>
-<li>新增 store/user/project/asset-version/approval 等业务表。现有 project_id 文本不能直接当成已授权业务项目，先加独立关联字段。</li>
+<li>新增 store/user/project/asset-version/approval 等业务表。现有 project_id 文本不能直接当成已授权业务项目，先加独立关联字段。
+   <a href="#t-03">T-03</a> 迁移 <code>0009_permissions.sql</code> 建立 <code>projects</code>、<code>project_members</code>、<code>approvals</code>、<code>execution_authorizations</code>，并在 <code>generation_jobs</code> 增加 <code>project_id_uuid</code>、<code>authorization_id</code>、<code>requested_by</code>、<code>authorization_consumed</code>，在生成资产及写入意图中增加项目关联。历史文本任务保持兼容但不获得正式项目权限。</li>
 <li>原有独立工作台任务标为 <code>legacy_workbench</code>，来源与费用状态保留，未由负责人明确关联到真实项目的任务不进入正式素材包。</li>
 <li>逐项登记原资产版本、摘要、类型和可见范围，保留原审批事实。原桶的商品公开素材继续按原策略读取。发现历史内部原件时，先列出影响，在受控区复制并验证摘要、权限、预览与引用，再切换引用。旧公开副本单独列入负责人授权的处置清单，不能假定已收回外部下载。</li>
 <li>两笔已计费无成图任务保留待核对和供应商记录证据，不能迁移为成功或零费用。已有成功蓝杯/绿杯结果保留为测试产物。</li>
@@ -2746,7 +2762,100 @@ tr:last-child td{border-bottom:0}
 <td>影响范围、删除决定、受保护的内部导出任务与下载审计</td>
 </tr>
 </tbody>
-</table></div><h2 id="doc-decisions">重要决策</h2>
+</table></div>
+<h3>T-03 已实现权限契约</h3>
+<p>以下接口已经接入 <a href="#t-02">T-02</a> 的 HttpOnly 会话 Cookie 和同源 <code>X-JD-Session</code> CSRF 证明。服务端从会话读取 <code>user_id</code>、店铺角色和当前有效 <code>project_members</code>，忽略请求体中的 actor、role、approver 或 project membership 字段。正式写请求在权限中间件和领域策略中分别校验会话、CSRF、项目范围和角色。</p>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th scope="col">方法及路径</th>
+<th scope="col">请求要点</th>
+<th scope="col">成功结果</th>
+<th scope="col">主要拒绝</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>POST /api/projects</code></td>
+<td><code>{name}</code>，负责人</td>
+<td><code>{project, allowed_actions}</code>，创建者自动加入项目</td>
+<td>401/403</td>
+</tr>
+<tr>
+<td><code>GET /api/projects</code></td>
+<td>会话</td>
+<td>负责人返回店铺项目，运营只返回 active 成员项目</td>
+<td>401</td>
+</tr>
+<tr>
+<td><code>POST /api/projects/{id}/members</code></td>
+<td><code>{user_id}</code>，负责人</td>
+<td><code>{member}</code>，同时写成员变更审计</td>
+<td>403/404</td>
+</tr>
+<tr>
+<td><code>DELETE /api/projects/{id}/members/{user_id}</code></td>
+<td>负责人</td>
+<td><code>{removed:true}</code>，即时撤销后续对象访问</td>
+<td>403/404</td>
+</tr>
+<tr>
+<td><code>POST /api/projects/{id}/approvals</code></td>
+<td><code>operator_review</code> 只能 <code>decision=pending</code>。<code>owner_adoption</code> 必须引用同项目、同目标和同版本的运营初审</td>
+<td>单独的 <code>approval</code> 行和 allowlisted 审计。采纳源记录一次性锁定</td>
+<td>403/409</td>
+</tr>
+<tr>
+<td><code>GET /api/projects/{id}/approvals</code></td>
+<td>项目成员或负责人</td>
+<td>当前项目审批记录和 <code>allowed_actions</code></td>
+<td>403</td>
+</tr>
+<tr>
+<td><code>POST /api/projects/{id}/authorizations</code></td>
+<td>provider、model、modality、operation、size、quality、<code>max_calls</code>、<code>max_images</code>、未来 <code>expires_at</code>、可选 <code>scope</code></td>
+<td>负责人批准的冻结授权 ID、额度和有效期</td>
+<td>403/422</td>
+</tr>
+<tr>
+<td><code>POST /api/projects/{id}/authorizations/{authorization_id}/revoke</code></td>
+<td>负责人</td>
+<td><code>status=revoked</code>，写授权撤回审计</td>
+<td>403/404</td>
+</tr>
+<tr>
+<td><code>GET /api/models</code></td>
+<td>任一 active 店铺会话</td>
+<td>模型目录附带 <code>allowed_actions</code> 和安全 <code>denial_reasons</code></td>
+<td>401</td>
+</tr>
+<tr>
+<td><code>GET /api/jobs</code>、<code>GET /api/jobs/{id}</code></td>
+<td>负责人全店，运营仅成员项目</td>
+<td>过滤后的任务、资产、<code>allowed_actions</code> 和 <code>denial_reasons</code></td>
+<td>401/403/404</td>
+</tr>
+<tr>
+<td><code>POST /api/jobs</code></td>
+<td>正式非模拟供应商必须提供负责人批准的 <code>authorization_id</code>，且请求参数完全匹配冻结范围</td>
+<td>任务绑定 <code>project_id_uuid</code>、授权、请求人和幂等键</td>
+<td>403/409</td>
+</tr>
+<tr>
+<td><code>POST /api/jobs/{id}/cancel</code>、<code>POST /api/jobs/{id}/recover</code></td>
+<td>当前项目成员或负责人</td>
+<td>取消或原响应恢复</td>
+<td>403/409</td>
+</tr>
+<tr>
+<td><code>POST /api/assets?project_id={id}</code>、<code>GET /api/assets/{id}</code></td>
+<td>上传、读取和 <code>download=true</code> 均检查项目对象范围</td>
+<td>私有对象只返回受保护入口</td>
+<td>401/403/404</td>
+</tr>
+</tbody>
+</table></div>
+<p>Worker 使用独立服务身份。第一次正式提交在派发锁内再次锁定授权并核对撤回、过期和额度。负责人退出浏览器不会撤回已消耗的授权，已派发任务继续保存和轮询。撤回或过期发生在首次派发前时任务失败且不调用供应商。所有允许和拒绝路径均使用服务端 request_id，拒绝审计不写入原始提示词、凭据或上游响应。</p><h2 id="doc-decisions">重要决策</h2>
 <p>六项负责人决定于 2026-12-22 确认。具体取舍与影响见 <a href="adr/README.md">ADR 索引</a>。目标架构和配置初值见 <a href="#doc-architecture">ARCHITECTURE.md</a>。</p>
 
 <h2 id="decisions">16. 负责人决策与真实配置</h2>
@@ -2869,11 +2978,12 @@ tr:last-child td{border-bottom:0}
 <h2 id="chapter-17">17. 历史资料</h2>
 <p>早期需求访谈、六份专题报告及交叉评审可在<a href="https://github.com/pledgelee/jd-visual-agent/blob/6652275fda9385f9bd781241315bcb313c9ddec9/docs/archive/README.md">初始化提交的历史资料索引</a>中查阅。执行规则以第 16 节和<a href="adr/README.md">负责人决策记录</a>为准。</p><h2 id="doc-progress">开发进度</h2>
 <p>2026-12-23 核对 GitHub 时，32 张 V1 工单均开放，已登记 41 条依赖。<a href="https://github.com/pledgelee/jd-visual-agent/issues/1">#1 · T-31</a> 和 <a href="https://github.com/pledgelee/jd-visual-agent/issues/2">#2 · T-26</a> 无前置依赖。当前状态以 <a href="https://github.com/pledgelee/jd-visual-agent/issues">GitHub Issues</a> 为准。工单号与 T 编号、直接依赖的对应关系见<a href="engineering/issues.md">工单索引</a>。</p>
-<p>项目已完成初始化、开发规范定稿、七步原型和本机生图工作台验证。当前本地集成候选覆盖 M0 的 <a href="#t-31">T-31</a>/<a href="#t-26">T-26</a> 和 M1 的 <a href="#t-02">T-02</a>，<a href="#t-03">T-03</a> 项目权限及其后 29 项工单仍待按依赖实现。生产主机、正式 MinIO 策略、协调备份恢复和三色商品首测尚未验收。</p>
+<p>项目已完成初始化、开发规范定稿、七步原型、本机生图工作台和 <a href="#t-03">T-03</a> 权限服务实现。当前本地集成候选覆盖 M0 的 <a href="#t-31">T-31</a>/<a href="#t-26">T-26</a>、M1 的 <a href="#t-02">T-02</a>/<a href="#t-03">T-03</a>，<a href="#t-01">T-01</a> 项目领域和其后 28 项工单仍待按依赖实现。生产主机、正式 MinIO 策略、协调备份恢复和三色商品首测尚未验收。</p>
 <h3>M0 与 T-02 候选验证</h3>
 <ul>
 <li><a href="#t-31">T-31</a>/<a href="#t-26">T-26</a> 候选包含数据库迁移、独立 Web/Worker、就绪诊断、内部存储路由、任务恢复围栏和受权限控制的事件查询与导出。</li>
 <li><a href="#t-02">T-02</a> 候选包含负责人初始化、密码散列、可撤销会话、CSRF、登录限流、一次性邀请码与重置码、成员停用门禁、待办转交、负责人双人移交及本机恢复程序。</li>
+<li><a href="#t-03">T-03</a> 已实现 <code>0009_permissions.sql</code> 项目/成员/审批/调用授权表、统一 <code>require_permission</code> 策略、负责人和运营项目范围、审批初审与负责人采纳分离、模型/任务/资产保护、Worker 服务身份、额度和有效期复核、撤回前置拦截及安全拒绝审计。隔离 PostgreSQL/S3Proxy 运行 92 项应用测试，其中 3 项新增 <a href="#t-03">T-03</a> 用例通过。</li>
 <li>合并候选的 89 项应用测试在隔离 PostgreSQL 17.12 和 S3Proxy 4.3.0 上通过，9 项 Windows 启动器测试通过。十项补充故障注入覆盖派发 fencing、迟到回执、轮询恢复、S3 资产意图与运行授权；八种独立进程场景覆盖空库/旧库迁移、同步保存恢复、缓存丢失、缓存写入失败、异步轮询、未知结果和依赖健康降级。</li>
 <li>真实账号 Edge HTTPS 验收、受限 PostgreSQL 迁移/运行/恢复角色（空库和旧库）、锁定前端构建与 Nginx 回环代理测试已通过。脚本和逐项复跑命令见<a href="../scripts/testing/README.md">隔离测试说明</a>。文档链接检查计数 32 项工单、195 步、44 个验收场景和 67 个旧工单锚点。</li>
 <li>目标主机持续运行、正式 MinIO 桶策略和 TLS、数据库/公开桶/私有桶/配置/响应缓存协调恢复、真实供应商费用对账、跨项目权限、<a href="#ac-43">AC-43</a> 双设备正式站点验收及 <a href="#ac-36">AC-36</a> 实物首测仍待后续联调或现场验收。</li>
@@ -2883,6 +2993,7 @@ tr:last-child td{border-bottom:0}
 <li><strong><a href="#t-31">T-31</a></strong>　迁移 <code>0001</code> 至 <code>0008</code> 在空库和合成旧库通过。隔离进程联调用真实 PostgreSQL、S3Proxy 和模拟供应商分别重启 Web 与 Worker，验证原任务、远程编号、回执审计和产物恢复。恢复缓存丢失时保留待核对，已知异步编号只轮询原任务，资产意图可重试对账。进程场景见<a href="../scripts/testing/README.md#t-31-进程联调">本机联调记录</a>。</li>
 <li><strong><a href="#t-26">T-26</a></strong>　事务审计、事件筛选、私有导出和内部诊断基础已实现。隔离数据库验证业务回滚、脱敏、店铺与项目范围、查询筛选及导出重认证守卫。<a href="#t-03">T-03</a> 项目权限、<a href="#t-27">T-27</a> 费用账本和 <a href="#t-32">T-32</a> 文件边界到位后还需联调业务事件与收费关联。</li>
 <li><strong><a href="#t-02">T-02</a></strong>　初始化、邀请/重置、登录会话、成员处置、负责人移交和页面入口已通过隔离数据库与 Edge HTTPS 验收。<a href="#t-25">T-25</a> 真实待办登记以及通知、审批、交接功能到位后再完成 <a href="#ac-44">AC-44</a> 跨模块场景。</li>
+<li><strong><a href="#t-03">T-03</a></strong>　负责人可创建项目、维护运营成员、提交负责人授权并撤回。运营只读参与项目，初审和负责人采纳写入不同审批记录。新正式任务必须绑定服务端冻结授权，Worker 在派发锁内再次核验撤回/过期，授权已消耗的后台任务可在负责人退出后继续。跨项目读取、伪造审批人、撤销会话、撤回/过期授权和拒绝审计由 <code>tests/test_permissions.py</code> 覆盖。<a href="#t-27">T-27</a> 费用账本、<a href="#t-01">T-01</a> 完整项目领域、<a href="#t-32">T-32</a> 文件生命周期和正式部署仍需下游联调。</li>
 <li><strong>验收边界</strong>　上述证据均来自本机隔离数据库、S3Proxy、合成供应商和临时证书。正式 MinIO 桶策略、目标服务器 TLS、持续运行与实际协调备份恢复仍待现场验证，真实付费供应商未用于回归。</li>
 </ul>
 
