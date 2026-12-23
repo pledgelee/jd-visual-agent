@@ -2,13 +2,31 @@ const elements = Object.fromEntries([...document.querySelectorAll('[id]')].map(e
 const statusNames = {queued: '排队中', running: '生成中', waiting: '等待上游', succeeded: '已完成', failed: '失败', uncertain: '待核对', save_failed: '保存待恢复', cancelled: '已取消'};
 let catalog = {providers: [], models: []};
 let sessionToken;
+let sessionPermissions;
+let localWorkbench = false;
+let selection;
 let referenceAsset;
 let submitting = false;
 let uploading = false;
+let granting = false;
 let lastJobs = '';
-let loadingJobs = false;
-let pendingRequest;
-try { pendingRequest = JSON.parse(sessionStorage.getItem('jd-generation-request')); } catch {}
+let jobsRequest;
+const retryStorage = 'jd-generation-retries';
+let retryKeys = new Map();
+let legacyRetry;
+try {
+  retryKeys = new Map(JSON.parse(sessionStorage.getItem(retryStorage)) || []);
+  legacyRetry = JSON.parse(sessionStorage.getItem('jd-generation-request'));
+} catch {}
+
+const denialMessages = {
+  login_required: '请先登录。',
+  owner_required: '仅店铺负责人可执行此操作。',
+  project_required: '请先选择项目。',
+  project_membership_required: '当前账号无权访问此项目。',
+  role_not_allowed: '当前账号无权执行此操作。',
+};
+const authorizationStatuses = {approved: '可用', revoked: '已撤回', expired: '已到期', exhausted: '额度已用完'};
 
 function notify(message, error = false) {
   elements.notice.textContent = message;
@@ -24,18 +42,160 @@ async function api(path, options = {}) {
       const body = await response.json();
       message = typeof body.detail === 'string' ? body.detail : '请求参数未通过检查';
     } catch {}
-    throw new Error(message);
+    throw Object.assign(new Error(message), {status: response.status});
   }
   return response.json();
 }
 
 function options(select, values, preferred) {
-  select.replaceChildren(...values.map(value => new Option(value.label || value, value.value || value)));
+  select.replaceChildren(...values.map(value => new Option(value.label ?? value, value.value ?? value)));
   if ([...select.options].some(option => option.value === preferred)) select.value = preferred;
 }
 
 function currentModel() {
   return catalog.models.find(model => model.provider_id === elements.provider.value && model.id === elements.model.value);
+}
+
+function allows(resource, action) {
+  return resource?.allowed_actions?.includes(action) === true;
+}
+
+function denial(resource, action, fallback) {
+  const reason = resource?.denial_reasons?.[action] || resource?.denial_reasons?.['*'];
+  return denialMessages[reason] || reason || fallback;
+}
+
+function currentProvider() {
+  return catalog.providers.find(provider => provider.id === elements.provider.value);
+}
+
+function requiresAuthorization() {
+  return !localWorkbench && currentProvider()?.simulation_only !== true;
+}
+
+function projectAllows(action) {
+  return localWorkbench || allows(selection?.project, action);
+}
+
+function projectDenial(action, fallback) {
+  return selection ? denial(selection.project, action, fallback) : '请先选择项目。';
+}
+
+function projectPath(context) {
+  return '/api/projects/' + encodeURIComponent(context.project.id);
+}
+
+function generationScope() {
+  const operation = elements.operation.value;
+  return {
+    provider_id: elements.provider.value, model: elements.model.value, modality: elements.modality.value,
+    operation, size: elements.size.value, quality: elements.quality.value, count: Number(elements.count.value),
+    reference_asset_id: operation === 'edit' ? referenceAsset?.id || null : null,
+  };
+}
+
+function grantStatus(grant) {
+  if (grant.status !== 'approved') return grant.status;
+  if (!(Date.parse(grant.expires_at) > Date.now())) return 'expired';
+  if (grant.used_calls >= grant.max_calls || grant.used_images >= grant.max_images) return 'exhausted';
+  return 'approved';
+}
+
+function grantDenial(grant, scope) {
+  if (!grant) return '请选择一份有效的负责人授权。';
+  const status = grantStatus(grant);
+  if (status !== 'approved') return '此授权' + (authorizationStatuses[status] || '不可用') + '。';
+  const fields = ['provider_id', 'model', 'modality', 'operation', 'size', 'quality'];
+  if (fields.some(field => grant[field] !== scope[field]) ||
+      (grant.scope.count !== undefined && grant.scope.count !== scope.count) ||
+      (grant.scope.reference_asset_id || null) !== scope.reference_asset_id) {
+    return '当前生成设置超出所选授权的批准范围。';
+  }
+  if (scope.count > grant.max_images - grant.used_images) return '所选授权的剩余图片额度不足。';
+  return '';
+}
+
+function selectedGrant(context = selection, id = elements.authorization.value) {
+  return context?.authorizations.find(grant => grant.id === id);
+}
+
+function describeScope(scope) {
+  return [
+    ['服务商', scope.provider_id], ['模型', scope.model], ['媒体类型', scope.modality === 'image' ? '图片' : '视频'],
+    ['操作', scope.operation === 'edit' ? '参考图编辑' : '文字生图'], ['尺寸', scope.size], ['质量', scope.quality],
+  ];
+}
+
+function describeReference(scope) {
+  return scope.operation === 'edit' ? [['参考图', scope.reference_asset_id || '请先选择参考图']] : [];
+}
+
+function renderDetails(list, details) {
+  list.replaceChildren(...details.flatMap(([label, value]) => {
+    const term = document.createElement('dt');
+    const description = document.createElement('dd');
+    term.textContent = label;
+    description.textContent = value;
+    return [term, description];
+  }));
+}
+
+function renderAuthorization(scope) {
+  const formal = requiresAuthorization();
+  const canGrant = allows(selection?.project, 'approval.budget');
+  const canList = allows(selection?.project, 'authorization.read') || canGrant;
+  const grant = selectedGrant();
+  elements.authorizationSection.hidden = !formal || !currentModel() || !selection;
+  elements.authorizationSelection.hidden = !canList;
+  elements.grantDetails.hidden = !canGrant;
+  elements.createAuthorization.disabled = !canGrant || !currentModel() || granting || uploading ||
+    submitting || (scope.operation === 'edit' && !scope.reference_asset_id);
+  elements.authorizationSummary.hidden = !grant;
+  if (grant) {
+    renderDetails(elements.authorizationSummary, [
+      ...describeScope(grant), ...describeReference({...grant, ...grant.scope}),
+      ['单次张数', grant.scope.count ?? '按剩余额度'], ['调用上限', grant.max_calls], ['已调用', grant.used_calls],
+      ['图片上限', grant.max_images], ['已用张数', grant.used_images],
+      ['到期时间', new Date(grant.expires_at).toLocaleString('zh-CN', {timeZoneName: 'short'})],
+      ['状态', authorizationStatuses[grantStatus(grant)] || '不可用'], ['授权编号', grant.id],
+    ]);
+  }
+  if (canGrant) renderDetails(elements.grantScope, [
+    ...describeScope(scope), ...describeReference(scope), ['单次张数', scope.count],
+  ]);
+  if (!formal || !selection) return '';
+  let message;
+  if (!canList) message = denial(selection.project, 'approval.budget', '当前账号无法读取负责人授权。');
+  else if (selection.authorizationError) message = selection.authorizationError;
+  else if (!selection.authorizationsReady) message = '正在加载项目授权。';
+  else if (!selection.authorizations.length) message = '此项目尚无服务调用授权。';
+  else message = grantDenial(grant, scope);
+  elements.authorizationHint.textContent = message;
+  return message;
+}
+
+function updateControls() {
+  const model = currentModel();
+  const scope = generationScope();
+  const authorizationDenial = renderAuthorization(scope);
+  const uploadAllowed = projectAllows('asset.upload');
+  elements.referenceArea.hidden = scope.operation !== 'edit';
+  elements.referenceFile.disabled = !uploadAllowed || uploading || submitting;
+  elements.referenceHint.textContent = uploadAllowed
+    ? 'PNG、JPEG、WebP，最大 30 MB。提交编辑时，参考图会发送给选定服务商。'
+    : projectDenial('asset.upload', '当前项目不允许上传参考图。');
+  let message = '';
+  if (!projectAllows('job.create')) message = projectDenial('job.create', '当前项目不允许提交任务。');
+  else if (!model) message = '请选择可用的服务商和模型。';
+  else if (scope.operation === 'edit' && !scope.reference_asset_id) message = '请先上传或选择一张参考图。';
+  else message = authorizationDenial;
+  elements.submit.disabled = Boolean(message) || submitting || uploading || granting;
+  elements.newTask.disabled = submitting || uploading;
+  elements.billing.hidden = !model || (!localWorkbench && !requiresAuthorization());
+  elements.billing.textContent = localWorkbench
+    ? '提交会调用所选模型并产生供应商费用。实际费用以供应商使用记录为准。'
+    : '正式提交会调用所选模型并产生供应商费用。实际费用以供应商使用记录为准。';
+  elements.submitHint.textContent = message || '重复提交同一份请求会返回原任务，另一次生成可点击“新建任务”。';
 }
 
 function updateParameters() {
@@ -44,14 +204,12 @@ function updateParameters() {
   options(elements.operation, (model?.operations || []).map(value => ({value, label: value === 'edit' ? '参考图编辑' : '文字生图'})), oldOperation);
   options(elements.size, model?.sizes || [], elements.size.value || '1024x1024');
   options(elements.quality, model?.qualities || [], elements.quality.value || 'low');
-  elements.referenceArea.hidden = elements.operation.value !== 'edit';
-  elements.submit.disabled = !model || submitting || uploading;
-  elements.newTask.disabled = submitting || uploading;
   elements.modelHint.textContent = model ? '目录来自当前服务商令牌权限。上游可用性和参数范围以实际响应为准。' : '当前没有可调用的模型，请检查服务商目录或配置。';
+  updateControls();
 }
 
 function updateModels() {
-  const provider = catalog.providers.find(item => item.id === elements.provider.value);
+  const provider = currentProvider();
   const selected = elements.model.value;
   const models = catalog.models.filter(model => model.provider_id === elements.provider.value && model.modality === elements.modality.value);
   options(elements.model, models.map(model => model.id), models.some(model => model.id === selected) ? selected : provider?.default_model);
@@ -83,8 +241,83 @@ function setReference(asset, label) {
   } else {
     elements.referenceImage.removeAttribute('src');
     elements.referenceFile.value = '';
+    elements.referenceLabel.textContent = '';
   }
-  elements.referenceArea.hidden = elements.operation.value !== 'edit';
+  updateControls();
+}
+
+function renderGrantOptions(context, preferred) {
+  options(elements.authorization, [
+    {value: '', label: '请选择授权'},
+    ...context.authorizations.map(grant => ({
+      value: grant.id,
+      label: grant.model + ' · ' + grant.size + ' · ' + grant.quality + ' · ' +
+        (authorizationStatuses[grantStatus(grant)] || '不可用') + ' · ' + grant.id.slice(0, 8),
+    })),
+  ], preferred);
+}
+
+async function loadAuthorizations(context = selection, preferred) {
+  if (!context || !(allows(context.project, 'authorization.read') || allows(context.project, 'approval.budget'))) return;
+  const request = api(projectPath(context) + '/authorizations');
+  context.authorizationRequest = request;
+  try {
+    const result = await request;
+    if (selection !== context || context.authorizationRequest !== request) return;
+    if (!allows(result, 'authorization.read')) throw new Error('当前账号无法读取项目授权。');
+    const grants = result.authorizations.filter(grant => grant.project_id === context.project.id);
+    const listChanged = JSON.stringify(grants) !== JSON.stringify(context.authorizations);
+    context.authorizations = grants;
+    if (!context.authorizationsReady || listChanged || preferred !== undefined) {
+      renderGrantOptions(context, preferred ?? elements.authorization.value);
+    }
+    context.authorizationsReady = true;
+    context.authorizationError = '';
+  } catch (error) {
+    if (selection !== context || context.authorizationRequest !== request) return;
+    context.authorizationsReady = false;
+    context.authorizationError = '无法加载项目授权。' + error.message;
+  } finally {
+    if (selection === context && context.authorizationRequest === request) {
+      context.authorizationRequest = null;
+      updateControls();
+    }
+  }
+}
+
+function selectProject(project) {
+  selection = project ? {project, authorizations: [], authorizationsReady: false} : undefined;
+  elements.authorization.replaceChildren();
+  elements.grantDetails.open = false;
+  elements.authorizationForm.reset();
+  elements.notice.hidden = true;
+  setReference(null);
+  lastJobs = '';
+  elements.jobs.replaceChildren();
+  elements.empty.hidden = true;
+  elements.jobCount.textContent = selection ? '加载中' : '请选择项目';
+  if (selection) {
+    void loadAuthorizations(selection);
+    loadJobs().catch(error => notify(error.message, true));
+  }
+}
+
+let projects = [];
+async function loadProjects(preferred) {
+  const result = await api('/api/projects');
+  projects = result.projects;
+  options(elements.project, [{value: '', label: '请选择项目'}, ...projects.map(project => ({
+    value: project.id, label: project.name,
+  }))], preferred);
+  elements.projectSection.hidden = false;
+  const canCreate = allows(sessionPermissions, 'project.manage');
+  elements.projectForm.hidden = !canCreate;
+  elements.projectManageHint.textContent = canCreate ? '' :
+    denial(sessionPermissions, 'project.manage', '当前账号无法创建项目。');
+  elements.projectHint.textContent = projects.length ? '' :
+    (canCreate ? '请创建一个项目。' : '当前账号尚未加入可访问项目。');
+  elements.project.disabled = !projects.length;
+  selectProject(projects.find(project => project.id === elements.project.value));
 }
 
 function createButton(text, action) {
@@ -93,6 +326,18 @@ function createButton(text, action) {
   button.textContent = text;
   button.onclick = action;
   return button;
+}
+
+function allowButton(container, resource, action, button) {
+  if (!localWorkbench && !allows(resource, action)) {
+    button.disabled = true;
+    const reason = document.createElement('span');
+    reason.className = 'hint';
+    reason.textContent = denial(resource, action, '当前账号无权执行此操作。');
+    container.append(button, reason);
+  } else {
+    container.appendChild(button);
+  }
 }
 
 async function jobAction(path) {
@@ -143,7 +388,7 @@ function renderJob(job) {
   if (job.assets.length) {
     const images = document.createElement('div');
     images.className = 'images' + (job.assets.length === 1 ? ' single' : '');
-    job.assets.forEach(asset => {
+    job.assets.filter(asset => localWorkbench || allows(asset, 'asset.read')).forEach(asset => {
       const figure = document.createElement('figure');
       figure.className = 'output';
       const video = asset.mime.startsWith('video/');
@@ -176,8 +421,9 @@ function renderJob(job) {
         elements.prompt.focus();
         window.scrollTo({top: 0, behavior: 'smooth'});
       });
-      caption.appendChild(link);
-      if (!video) caption.appendChild(edit);
+      if (localWorkbench || allows(asset, 'asset.download')) caption.appendChild(link);
+      else caption.append(denial(asset, 'asset.download', '当前账号无权下载该文件。'));
+      if (!video && projectAllows('job.create')) caption.appendChild(edit);
       figure.append(image, caption);
       images.appendChild(figure);
     });
@@ -185,8 +431,12 @@ function renderJob(job) {
   }
   const actions = document.createElement('div');
   actions.className = 'job-actions';
-  if (job.status === 'queued') actions.appendChild(createButton('取消排队', () => jobAction('/api/jobs/' + job.id + '/cancel')));
-  if (job.can_recover) actions.appendChild(createButton('恢复保存已有结果', () => jobAction('/api/jobs/' + job.id + '/recover')));
+  if (job.status === 'queued') {
+    allowButton(actions, job, 'job.cancel', createButton('取消排队', () => jobAction('/api/jobs/' + job.id + '/cancel')));
+  }
+  if (job.can_recover) {
+    allowButton(actions, job, 'job.recover', createButton('恢复保存已有结果', () => jobAction('/api/jobs/' + job.id + '/recover')));
+  }
   if (job.remote_id) {
     const upstream = document.createElement('span');
     upstream.className = 'hint';
@@ -198,86 +448,211 @@ function renderJob(job) {
 }
 
 async function loadJobs() {
-  if (loadingJobs) return;
-  loadingJobs = true;
+  const context = selection;
+  if (!context && !localWorkbench) return;
+  if (jobsRequest && jobsRequest.context === context) return;
+  const request = {context};
+  jobsRequest = request;
   try {
     const result = await api('/api/jobs');
-    const serialized = JSON.stringify(result.jobs);
+    if (selection !== context || jobsRequest !== request) return;
+    const jobs = localWorkbench ? result.jobs : result.jobs.filter(job => job.project_id === context.project.id);
+    const serialized = JSON.stringify(jobs);
     if (lastJobs !== serialized) {
-      elements.jobs.replaceChildren(...result.jobs.map(renderJob));
+      elements.jobs.replaceChildren(...jobs.map(renderJob));
       lastJobs = serialized;
     }
-    elements.empty.hidden = result.jobs.length > 0;
-    elements.jobCount.textContent = result.jobs.length + ' 个任务';
+    elements.empty.hidden = jobs.length > 0;
+    elements.jobCount.textContent = jobs.length + ' 个任务';
+  } catch (error) {
+    if (selection === context) throw error;
   } finally {
-    loadingJobs = false;
+    if (jobsRequest === request) jobsRequest = undefined;
   }
 }
 
+function saveRetryKeys() {
+  try { sessionStorage.setItem(retryStorage, JSON.stringify([...retryKeys])); } catch {}
+}
+
+function jobPayload(scope = generationScope()) {
+  const payload = {...scope, prompt: elements.prompt.value.trim()};
+  if (selection) payload.project_id = selection.project.id;
+  if (requiresAuthorization()) payload.authorization_id = elements.authorization.value;
+  return payload;
+}
+
+async function requestFingerprint(payload) {
+  const bytes = new TextEncoder().encode(JSON.stringify([sessionToken, payload]));
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function sameLegacyRequest(payload) {
+  if (!localWorkbench || !legacyRetry) return false;
+  try {
+    const original = JSON.parse(legacyRetry.payload);
+    return Object.entries(payload).every(([field, value]) => original[field] === value);
+  } catch {
+    return false;
+  }
+}
+
+function clearLegacyRetry() {
+  legacyRetry = undefined;
+  try { sessionStorage.removeItem('jd-generation-request'); } catch {}
+}
+
+elements.project.onchange = () => selectProject(projects.find(project => project.id === elements.project.value));
+elements.projectForm.onsubmit = async event => {
+  event.preventDefault();
+  if (elements.createProject.disabled || !allows(sessionPermissions, 'project.manage')) return;
+  const name = elements.projectName.value.trim();
+  if (!name) return notify('请填写项目名称。', true);
+  elements.createProject.disabled = true;
+  try {
+    const {project} = await api('/api/projects', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name}),
+    });
+    elements.projectName.value = '';
+    await loadProjects(project.id);
+    notify('项目已创建。');
+  } catch (error) {
+    notify(error.message, true);
+  } finally {
+    elements.createProject.disabled = false;
+  }
+};
+
+elements.authorizationForm.onsubmit = async event => {
+  event.preventDefault();
+  const context = selection;
+  if (!context || elements.createAuthorization.disabled || !allows(context.project, 'approval.budget')) return;
+  const {count, reference_asset_id, ...parameters} = generationScope();
+  const expiry = new Date(elements.expiresAt.value);
+  const maxImages = Number(elements.maxImages.value);
+  if (!(expiry.getTime() > Date.now())) return notify('授权到期时间必须在未来。', true);
+  if (maxImages < count) return notify('图片上限必须至少覆盖单次生成张数。', true);
+  const scope = {count};
+  if (reference_asset_id) scope.reference_asset_id = reference_asset_id;
+  granting = true;
+  updateControls();
+  try {
+    const {authorization} = await api(projectPath(context) + '/authorizations', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({...parameters, scope, max_calls: Number(elements.maxCalls.value), max_images: maxImages,
+        expires_at: expiry.toISOString()}),
+    });
+    if (selection !== context) return;
+    elements.grantDetails.open = false;
+    await loadAuthorizations(context, authorization.id);
+    if (selection === context) notify('授权已创建。');
+  } catch (error) {
+    if (selection === context) {
+      await loadAuthorizations(context);
+      if (selection === context) notify(error.message + '。请核对授权列表后再试。', true);
+    }
+  } finally {
+    granting = false;
+    updateControls();
+  }
+};
+
 elements.generationForm.onsubmit = async event => {
   event.preventDefault();
-  if (submitting || uploading || !currentModel()) return;
-  if (elements.operation.value === 'edit' && !referenceAsset) {
-    notify('请先上传或选择一张参考图', true);
-    return;
-  }
+  updateControls();
+  if (elements.submit.disabled) return;
+  const context = selection;
+  const scope = generationScope();
+  const payload = jobPayload(scope);
+  if (!payload.prompt) return notify('请填写生成要求。', true);
   submitting = true;
-  updateParameters();
+  updateControls();
   try {
-    const payload = {
-      provider_id: elements.provider.value, model: elements.model.value, modality: elements.modality.value,
-      operation: elements.operation.value, prompt: elements.prompt.value.trim(), size: elements.size.value,
-      quality: elements.quality.value, count: Number(elements.count.value), reference_asset_id: elements.operation.value === 'edit' ? referenceAsset.id : null,
-    };
-    const serialized = JSON.stringify(payload);
-    const key = pendingRequest?.payload === serialized ? pendingRequest.key : crypto.randomUUID();
-    pendingRequest = {payload: serialized, key};
-    try { sessionStorage.setItem('jd-generation-request', JSON.stringify(pendingRequest)); } catch {}
+    const fingerprint = await requestFingerprint(payload);
+    if (payload.authorization_id) {
+      await loadAuthorizations(context);
+      if (selection !== context) return;
+      const message = context.authorizationError || grantDenial(selectedGrant(context, payload.authorization_id), scope);
+      if (message) return notify(message, true);
+    }
+    if (selection !== context || JSON.stringify(jobPayload()) !== JSON.stringify(payload)) return;
+    const key = retryKeys.get(fingerprint) || (sameLegacyRequest(payload) ? legacyRetry.key : crypto.randomUUID());
+    retryKeys.set(fingerprint, key);
+    saveRetryKeys();
+    if (sameLegacyRequest(payload)) clearLegacyRetry();
     const result = await api('/api/jobs', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({...payload, idempotency_key: key})});
+    if (selection !== context) return;
     notify(result.created ? '生成任务已提交，可在右侧查看原任务进度。' : '这份请求已提交，已返回原任务。另一次生成请点击“新建任务”。');
     await loadJobs();
   } catch (error) {
-    notify(error.message + '。若连接中断，可再次提交同一请求编号以查找原任务。', true);
+    if (selection === context) notify(error.message + '。若连接中断，可再次提交同一请求编号以查找原任务。', true);
   } finally {
     submitting = false;
-    updateParameters();
+    updateControls();
   }
 };
 elements.referenceFile.onchange = async () => {
   const file = elements.referenceFile.files[0];
-  if (!file) return;
+  if (!file || elements.referenceFile.disabled || !projectAllows('asset.upload')) return;
   if (file.size > 30 * 1024 * 1024) return notify('参考图超过 30 MB', true);
+  const context = selection;
+  const path = '/api/assets' + (context ? '?project_id=' + encodeURIComponent(context.project.id) : '');
   uploading = true;
-  updateParameters();
+  updateControls();
   try {
-    const asset = await api('/api/assets', {method: 'POST', headers: {'Content-Type': file.type || 'application/octet-stream'}, body: file});
+    const asset = await api(path, {method: 'POST', headers: {'Content-Type': file.type || 'application/octet-stream'}, body: file});
+    if (selection !== context) return;
     setReference(asset, file.name);
     notify('参考图已上传。提交编辑时会发送给所选服务商。');
   } catch (error) {
-    notify(error.message, true);
+    if (selection === context) {
+      elements.referenceFile.value = '';
+      notify(error.message, true);
+    }
   } finally {
     uploading = false;
-    updateParameters();
+    updateControls();
   }
 };
 elements.provider.onchange = updateModels;
 elements.modality.onchange = updateModels;
 elements.model.onchange = updateParameters;
-elements.operation.onchange = () => { elements.referenceArea.hidden = elements.operation.value !== 'edit'; };
+for (const field of ['operation', 'size', 'quality', 'count', 'authorization']) {
+  elements[field].onchange = updateControls;
+}
 elements.clearReference.onclick = () => setReference(null);
 elements.refreshModels.onclick = () => loadModels(true).catch(error => notify(error.message, true));
-elements.newTask.onclick = () => {
-  pendingRequest = null;
-  try { sessionStorage.removeItem('jd-generation-request'); } catch {}
+elements.newTask.onclick = async () => {
+  if (!sessionToken) return;
+  const payload = jobPayload();
+  const fingerprint = await requestFingerprint(payload);
+  retryKeys.delete(fingerprint);
+  saveRetryKeys();
+  if (sameLegacyRequest(payload)) clearLegacyRetry();
   notify('已创建新的请求编号，可以提交另一份生成任务。');
   elements.prompt.focus();
 };
 
 async function initialize() {
   try {
-    sessionToken = (await api('/api/session')).token;
-    await Promise.all([loadModels(), loadJobs()]);
-    window.setInterval(() => loadJobs().catch(error => notify(error.message, true)), 3000);
+    sessionPermissions = await api('/api/session');
+    sessionToken = sessionPermissions.token;
+    try {
+      await loadProjects();
+    } catch (error) {
+      if (error.status !== 403 || error.message !== '本机模式不提供正式项目') throw error;
+      localWorkbench = true;
+    }
+    await loadModels();
+    if (localWorkbench) await loadJobs();
+    window.setInterval(() => {
+      updateControls();
+      if (requiresAuthorization() && selection && !selection.authorizationRequest && !granting && !submitting) {
+        void loadAuthorizations(selection);
+      }
+      loadJobs().catch(error => notify(error.message, true));
+    }, 3000);
   } catch (error) {
     notify(error.message, true);
   }
