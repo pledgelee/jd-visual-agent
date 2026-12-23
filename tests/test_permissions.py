@@ -80,13 +80,13 @@ class PermissionApiTests(unittest.TestCase):
         client.headers["X-JD-Session"] = response.json()["csrf_token"]
         return response
 
-    def operator(self):
+    def operator(self, username="operator"):
         token = secrets.token_hex(32)
-        response = self.owner.post("/api/members", json={"username": "operator", "display_name": "运营", "token": token})
+        response = self.owner.post("/api/members", json={"username": username, "display_name": "运营", "token": token})
         self.assertEqual(response.status_code, 200, response.text)
         client = self.new_client()
         self.assertEqual(client.post("/api/invitations/accept", json={"token": token, "password": "operator-password"}).status_code, 200)
-        self.login(client, "operator", "operator-password")
+        self.login(client, username, "operator-password")
         return client, response.json()["member"]["id"]
 
     def project(self, name="项目一"):
@@ -105,12 +105,18 @@ class PermissionApiTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {"MINIO_PRIVATE_BUCKET": os.environ["JD_QA_PRIVATE_BUCKET"]}))
         return Worker(self.store, ProviderRegistry([PROVIDER]), root), provider
 
-    def grant(self, project, *, operation="generate", scope=None):
-        response = self.owner.post(f"/api/projects/{project}/authorizations", json={
+    @staticmethod
+    def grant_input(*, operation="generate", scope=None):
+        return {
             "provider_id": PROVIDER.id, "model": "approved-model", "modality": "image", "operation": operation,
             "size": "1024x1024", "quality": "low", "max_calls": 20, "max_images": 20,
             "expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(), "scope": scope or {},
-        })
+        }
+
+    def grant(self, project, *, operation="generate", scope=None):
+        response = self.owner.post(f"/api/projects/{project}/authorizations", json=self.grant_input(
+            operation=operation, scope=scope,
+        ))
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()["authorization"]["id"]
 
@@ -206,13 +212,17 @@ class PermissionApiTests(unittest.TestCase):
             self.assertEqual(cursor.fetchone(), (1,))
         self.assertFalse(provider.log.exists())
 
-    def test_authorization_list_is_owner_and_project_scoped(self):
+    def test_authorization_list_is_scoped_to_active_project_membership(self):
         project = self.project()
         other = self.project("项目二")
         operator, operator_id = self.operator()
+        unrelated, unrelated_id = self.operator("unrelated")
         self.assertEqual(self.owner.post(f"/api/projects/{project}/members", json={"user_id": operator_id}).status_code, 201)
         url = f"/api/projects/{project}/authorizations"
         self.assertEqual(self.owner.get(url).json()["authorizations"], [])
+        empty = operator.get(url)
+        self.assertEqual(empty.status_code, 200, empty.text)
+        self.assertEqual(empty.json(), {"authorizations": [], "allowed_actions": ["authorization.read"]})
         reference = str(uuid4())
         approved = self.grant(project, operation="edit", scope={
             "count": 2, "reference_asset_id": reference, "ignored": "private fixture value",
@@ -244,19 +254,61 @@ class PermissionApiTests(unittest.TestCase):
         self.assertEqual(self.owner.get(f"/api/projects/{uuid4()}/authorizations").status_code, 404)
         self.assertIsNone(self.store.project_authorizations(store_id=str(uuid4()), project_id=project))
         self.assertEqual(self.new_client().get(url).status_code, 401)
-        denied = operator.get(url)
-        self.assertEqual(denied.status_code, 403, denied.text)
-        self.assertNotIn(approved, denied.text)
-        with self.store.database() as connection, connection.cursor() as cursor:
-            cursor.execute("SELECT project_id, actor_id, action, result, error_code FROM audit_events WHERE request_id=%s",
-                           (denied.headers["X-Request-ID"],))
-            self.assertEqual(cursor.fetchall(), [(project, operator_id, "permission_denied", "denied", "access_denied")])
+
+        joined = operator.get(url)
+        self.assertEqual(joined.status_code, 200, joined.text)
+        self.assertEqual(joined.json(), {"authorizations": rows, "allowed_actions": ["authorization.read"]})
         owner_project = next(row for row in self.owner.get("/api/projects").json()["projects"] if row["id"] == project)
         self.assertTrue({"job.create", "job.cancel", "asset.upload", "authorization.read"} <= set(owner_project["allowed_actions"]))
-        reasons = operator.get("/api/projects").json()["projects"][0]["denial_reasons"]
-        self.assertEqual(reasons, {action: "owner_required" for action in (
-            "project.manage", "approval.budget", "authorization.read",
-        )})
+        [operator_project] = operator.get("/api/projects").json()["projects"]
+        self.assertEqual(operator_project["id"], project)
+        self.assertIn("authorization.read", operator_project["allowed_actions"])
+        self.assertNotIn("approval.budget", operator_project["allowed_actions"])
+        self.assertEqual(operator_project["denial_reasons"], {
+            "project.manage": "owner_required", "approval.budget": "owner_required",
+        })
+        session_actions = operator.get("/api/session").json()
+        self.assertNotIn("authorization.read", session_actions["allowed_actions"])
+        self.assertEqual(session_actions["denial_reasons"]["authorization.read"], "project_required")
+
+        for client, actor_id, denied_project, hidden_grant in (
+            (unrelated, unrelated_id, project, approved), (operator, operator_id, other, foreign),
+        ):
+            with self.subTest(actor=actor_id, project=denied_project):
+                denial = client.get(f"/api/projects/{denied_project}/authorizations")
+                self.assertNotIn(hidden_grant, denial.text)
+                self.assert_project_denial(denial, denied_project, actor_id, "project_access_denied")
+
+        self.assertEqual(self.owner.delete(f"/api/projects/{project}/members/{operator_id}").status_code, 200)
+        self.assertEqual(operator.get(url).status_code, 403)
+
+    def assert_project_denial(self, response, project, actor_id, error_code):
+        self.assertEqual(response.status_code, 403, response.text)
+        request_id = response.headers["X-Request-ID"]
+        events = self.owner.get("/api/audit-events", params={"request_id": request_id})
+        self.assertEqual(events.status_code, 200, events.text)
+        [event] = events.json()["items"]
+        self.assertEqual({key: value for key, value in event.items() if key not in {"id", "occurred_at"}}, {
+            "kind": "audit", "request_id": request_id, "project_id": project, "actor_id": actor_id,
+            "object_type": "project", "object_id": project, "action": "permission_denied", "result": "denied",
+            "error_code": error_code, "usage": {}, "object_version": None, "attempt_no": None, "charge_record_id": None,
+        })
+
+    def test_project_operator_cannot_create_or_revoke_authorizations(self):
+        project = self.project()
+        grant = self.grant(project)
+        operator, operator_id = self.operator()
+        self.assertEqual(self.owner.post(f"/api/projects/{project}/members", json={"user_id": operator_id}).status_code, 201)
+        url = f"/api/projects/{project}/authorizations"
+
+        denied = operator.post(url, json=self.grant_input(scope={"ignored": "private fixture value"}))
+        self.assert_project_denial(denied, project, operator_id, "access_denied")
+        denied = operator.post(f"{url}/{grant}/revoke")
+        self.assert_project_denial(denied, project, operator_id, "access_denied")
+
+        response = self.owner.get(url)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual([(row["id"], row["status"]) for row in response.json()["authorizations"]], [(grant, "approved")])
 
     def test_worker_denies_durable_job_outside_approved_scope(self):
         worker, provider = self.generation()
