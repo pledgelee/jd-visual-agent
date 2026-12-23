@@ -11,7 +11,7 @@ from psycopg2.extras import Json, RealDictCursor
 
 from backend.events import (
     AuditAction, AuditOutcome, ErrorCode, EventContext, JobPhase, JobStatus, ObjectType, SystemComponent,
-    append_audit_event, append_legacy_generation_event, append_system_error,
+    append_audit_event, append_job_event, append_legacy_generation_event, append_system_error,
 )
 
 from backend.migrations import SchemaMismatch, check_schema
@@ -45,9 +45,10 @@ class Store:
         with self.database() as connection, connection.cursor() as cursor:
             check_schema(cursor)
 
-    def runtime_status(self) -> dict:
-        result = {"database": "unavailable", "schema": "unknown", "worker": "unknown",
-                  "last_heartbeat_at": None, "worker_heartbeats": None, "queue": None, "recent_job_error": None}
+    def runtime_status(self, *, include_details: bool = True) -> dict:
+        result = {"database": "unavailable", "schema": "unknown", "worker": "unknown"}
+        if include_details:
+            result.update(last_heartbeat_at=None, worker_heartbeats=None, queue=None, recent_job_error=None)
         try:
             with self.database(connect_timeout=2) as connection, connection.cursor() as cursor:
                 cursor.execute("SET LOCAL statement_timeout = '2s'")
@@ -60,6 +61,9 @@ class Store:
                     FROM generation_worker_heartbeats
                 """)
                 heartbeat, fresh, stale = cursor.fetchone()
+                result["worker"] = "ok" if fresh else "stale"
+                if not include_details:
+                    return result
                 cursor.execute("""
                     SELECT status, count(*) FROM generation_jobs
                     WHERE status IN ('queued', 'running', 'waiting', 'uncertain', 'save_failed') GROUP BY status
@@ -71,7 +75,6 @@ class Store:
                 """)
                 recent = cursor.fetchone()
                 result.update(
-                    worker="ok" if fresh else "stale",
                     last_heartbeat_at=heartbeat.isoformat() if heartbeat else None,
                     worker_heartbeats={"fresh": fresh, "stale": stale},
                     queue={key: counts.get(key, 0) for key in ("queued", "running", "waiting", "uncertain", "save_failed")},
@@ -134,6 +137,18 @@ class Store:
             cursor.execute("SELECT * FROM generation_jobs WHERE id=%s", (job_id,))
             row = cursor.fetchone()
             return dict(row) if row else None
+
+    @staticmethod
+    def resolve_job_project(connection, store_id: uuid.UUID, job_id: uuid.UUID) -> uuid.UUID | None:
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                SELECT project.id
+                FROM generation_jobs AS job JOIN projects AS project ON project.id=job.project_id_uuid
+                JOIN users AS requester ON requester.id=job.requested_by AND requester.store_id=project.store_id
+                WHERE job.id=%s AND project.store_id=%s
+            """, (str(job_id), str(store_id)))
+            row = cursor.fetchone()
+            return uuid.UUID(row[0]) if row else None
 
     def job_by_request(self, idempotency_key: str) -> dict | None:
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
@@ -236,21 +251,33 @@ class Store:
                            actor_id: str | None = None, request_id: uuid.UUID | None = None) -> dict:
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute("""
-                INSERT INTO project_members(store_id, project_id, user_id, status, removed_at)
-                SELECT %s,%s,id,'active',NULL FROM users
-                WHERE store_id=%s AND id=%s AND status='active' AND role='operator'
-                ON CONFLICT (store_id, project_id, user_id)
-                DO UPDATE SET status='active', removed_at=NULL
-                RETURNING id, store_id, project_id, user_id, status, created_at, removed_at
-            """, (store_id, project_id, store_id, user_id))
-            row = cursor.fetchone()
-            if not row:
+                SELECT id FROM users WHERE store_id=%s AND id=%s AND status='active' AND role='operator'
+                FOR SHARE
+            """, (store_id, user_id))
+            if cursor.fetchone() is None:
                 raise ValueError("member_not_found")
+            cursor.execute("""
+                INSERT INTO project_members(store_id, project_id, user_id) VALUES (%s,%s,%s)
+                ON CONFLICT (store_id, project_id, user_id) DO NOTHING RETURNING *
+            """, (store_id, project_id, user_id))
+            row = cursor.fetchone()
+            action = AuditAction.PROJECT_MEMBER_ADDED
+            if row is None:
+                cursor.execute("""
+                    SELECT * FROM project_members WHERE store_id=%s AND project_id=%s AND user_id=%s FOR UPDATE
+                """, (store_id, project_id, user_id))
+                row = cursor.fetchone()
+                if row["status"] == "active":
+                    return dict(row)
+                cursor.execute("""
+                    UPDATE project_members SET status='active', removed_at=NULL WHERE id=%s RETURNING *
+                """, (row["id"],))
+                row = cursor.fetchone()
+                action = AuditAction.PROJECT_MEMBER_RESTORED
             append_audit_event(
                 connection, EventContext(request_id or uuid.uuid4(), store_id=uuid.UUID(store_id),
                                          project_id=uuid.UUID(project_id), actor_id=uuid.UUID(actor_id) if actor_id else None),
-                AuditAction.PROJECT_MEMBERSHIP_CHANGED, object_type=ObjectType.PROJECT,
-                object_id=uuid.UUID(project_id),
+                action, object_type=ObjectType.USER, object_id=uuid.UUID(user_id),
             )
             return dict(row)
 
@@ -266,8 +293,7 @@ class Store:
                 append_audit_event(
                     connection, EventContext(request_id or uuid.uuid4(), store_id=uuid.UUID(store_id),
                                              project_id=uuid.UUID(project_id), actor_id=uuid.UUID(actor_id) if actor_id else None),
-                    AuditAction.PROJECT_MEMBERSHIP_CHANGED, object_type=ObjectType.PROJECT,
-                    object_id=uuid.UUID(project_id),
+                    AuditAction.PROJECT_MEMBER_REMOVED, object_type=ObjectType.USER, object_id=uuid.UUID(user_id),
                 )
             return changed
 
@@ -360,7 +386,7 @@ class Store:
         """Atomically consume one call and the requested image count for a job."""
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute("""
-                SELECT project_id_uuid, authorization_id, authorization_consumed, request
+                SELECT id, project_id_uuid, authorization_id, authorization_consumed, request, event_request_id
                 FROM generation_jobs WHERE id=%s AND claimed_by=%s AND status='running'
                     AND lease_until > clock_timestamp() AND dispatch_id IS NULL
                 FOR UPDATE
@@ -389,6 +415,7 @@ class Store:
             if not cursor.fetchone():
                 return False, "authorization_exhausted"
             cursor.execute("UPDATE generation_jobs SET authorization_consumed=true WHERE id=%s", (job_id,))
+            self._append_quota_audit(connection, job, AuditAction.QUOTA_CONSUMED, job["authorization_id"], count)
             return True, None
 
     @staticmethod
@@ -451,8 +478,7 @@ class Store:
                 WHERE id=%s AND claimed_by=%s AND status='running' AND lease_until > clock_timestamp()
                   AND remote_id IS NULL AND dispatch_receipt_status IS NULL
                   AND (NOT %s OR authorization_consumed)
-                RETURNING id, event_request_id, status, project_id_uuid,
-                          (SELECT store_id FROM projects WHERE id=project_id_uuid) AS store_id
+                RETURNING id, event_request_id, status
             """, (error, release_quota, job_id, worker_id, release_quota))
             row = cursor.fetchone()
             if row is None:
@@ -463,12 +489,12 @@ class Store:
                     UPDATE execution_authorizations SET used_calls=used_calls-1, used_images=used_images-%s
                     WHERE id=%s
                 """, (count, authorization_id))
+                self._append_quota_audit(connection, row, AuditAction.QUOTA_RELEASED, authorization_id, count)
             self._append_generation_event(connection, row, JobPhase.STATUS_CHANGED, error_code=error_code)
-            if row["store_id"] and error_code == ErrorCode.AUTHORIZATION_INVALID:
+            context = self._generation_event_context(connection, row)
+            if context.store_id and error_code == ErrorCode.AUTHORIZATION_INVALID:
                 append_audit_event(
-                    connection, EventContext(uuid.UUID(str(row["event_request_id"])),
-                                             store_id=uuid.UUID(str(row["store_id"])),
-                                             project_id=uuid.UUID(str(row["project_id_uuid"]))),
+                    connection, context,
                     AuditAction.AUTHORIZATION_DENIED, object_type=ObjectType.JOB,
                     object_id=uuid.UUID(job_id), outcome=AuditOutcome.DENIED,
                     error_code=ErrorCode.AUTHORIZATION_INVALID,
@@ -522,7 +548,7 @@ class Store:
             """, (status, remote_id, Json(usage or {}), error, status, job_id, worker_id))
             changed = cursor.fetchone()
             if changed:
-                self._append_generation_event(connection, changed, phase, error_code=error_code)
+                self._append_generation_event(connection, changed, phase, error_code=error_code, usage=usage)
             return changed is not None
 
     def renew(self, job_id: str, worker_id: str) -> bool:
@@ -533,7 +559,8 @@ class Store:
             """, (job_id, worker_id))
             return cursor.rowcount == 1
 
-    def cancel_job(self, job_id: str) -> bool:
+    def cancel_job(self, job_id: str, *, request_id: uuid.UUID | None = None,
+                   actor_id: uuid.UUID | None = None) -> bool:
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute("""
                 UPDATE generation_jobs SET status='cancelled', updated_at=now()
@@ -543,9 +570,11 @@ class Store:
             changed = cursor.fetchone()
             if changed:
                 self._append_generation_event(connection, changed, JobPhase.STATUS_CHANGED)
+                self._append_job_operation(connection, changed, AuditAction.JOB_CANCELLED, request_id, actor_id)
             return changed is not None
 
-    def recover_job(self, job_id: str, *, from_cache: bool = True) -> bool:
+    def recover_job(self, job_id: str, *, from_cache: bool = True,
+                    request_id: uuid.UUID | None = None, actor_id: uuid.UUID | None = None) -> bool:
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute("""
                 UPDATE generation_jobs SET status='queued', recover_only=%s, error=NULL,
@@ -556,6 +585,7 @@ class Store:
             changed = cursor.fetchone()
             if changed:
                 self._append_generation_event(connection, changed, JobPhase.RECOVERED)
+                self._append_job_operation(connection, changed, AuditAction.JOB_RECOVERED, request_id, actor_id)
             return changed is not None
 
     def prepare_job_submission(self, job_id: str, worker_id: str):
@@ -583,8 +613,9 @@ class Store:
             """, (dispatch_id, job_id, worker_id))
             if cursor.rowcount != 1:
                 raise LeaseLost("Generation job cannot begin dispatch")
-            cursor.execute("INSERT INTO generation_provider_attempts (id, job_id, kind) VALUES (%s,%s,'submit')",
-                           (dispatch_id, job_id))
+            cursor.execute("""
+                INSERT INTO generation_provider_attempts (id, job_id, kind, attempt_no) VALUES (%s,%s,'submit',1)
+            """, (dispatch_id, job_id))
         return dispatch_id
 
     @contextmanager
@@ -623,20 +654,48 @@ class Store:
                     if not asset or not reference_in_project(asset, row["project_id_uuid"]):
                         raise AuthorizationDenied("authorization_scope_mismatch")
 
+            def enter_adapter():
+                verify()
+                # Commit evidence before calling the adapter while the outer connection
+                # retains both the reclamation fence and the authorization row lock.
+                with self.database() as evidence, evidence.cursor(cursor_factory=RealDictCursor) as writer:
+                    writer.execute("""
+                        UPDATE generation_provider_attempts SET handed_off_at=clock_timestamp()
+                        WHERE id=%s AND job_id=%s AND kind='submit' AND handed_off_at IS NULL
+                        RETURNING attempt_no
+                    """, (dispatch_id, job_id))
+                    attempt = writer.fetchone()
+                    if attempt is None:
+                        raise LeaseLost("Generation job already entered the dispatch window")
+                    writer.execute("SELECT id, event_request_id, status FROM generation_jobs WHERE id=%s", (job_id,))
+                    self._append_generation_event(
+                        evidence, writer.fetchone(), JobPhase.SUBMITTED, attempt_no=attempt["attempt_no"],
+                    )
+                verify()
+
             verify()
-            yield verify
+            yield enter_adapter
 
     def begin_job_poll(self, job_id: str, worker_id: str, remote_id: str) -> str:
         attempt_id = str(uuid.uuid4())
-        with self.database() as connection, connection.cursor() as cursor:
+        with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute("""
-                INSERT INTO generation_provider_attempts(id, job_id, kind, remote_id)
-                SELECT %s,id,'poll',remote_id FROM generation_jobs
+                SELECT id, event_request_id, status FROM generation_jobs
                 WHERE id=%s AND claimed_by=%s AND status='running' AND lease_until > clock_timestamp()
                   AND remote_pollable AND remote_id=%s
-            """, (attempt_id, job_id, worker_id, remote_id))
-            if cursor.rowcount != 1:
+                FOR UPDATE
+            """, (job_id, worker_id, remote_id))
+            row = cursor.fetchone()
+            if row is None:
                 raise LeaseLost("Generation job cannot poll the provider")
+            cursor.execute("""
+                INSERT INTO generation_provider_attempts(id, job_id, kind, remote_id, attempt_no)
+                SELECT %s,%s,'poll',%s,count(*)+1 FROM generation_provider_attempts WHERE job_id=%s
+                RETURNING attempt_no
+            """, (attempt_id, job_id, remote_id, job_id))
+            self._append_generation_event(
+                connection, row, JobPhase.POLL_STARTED, attempt_no=cursor.fetchone()["attempt_no"],
+            )
         return attempt_id
 
     def record_submission_receipt(self, job_id: str, dispatch_id: str, status: str,
@@ -659,12 +718,12 @@ class Store:
                 FROM generation_jobs AS job
                 WHERE job.id=%s AND job.dispatch_id=%s AND attempt.id=job.dispatch_id
                   AND attempt.job_id=job.id AND attempt.kind='submit' AND attempt.receipt_status IS NULL
-                RETURNING job.id, job.event_request_id, job.status
+                RETURNING job.id, job.event_request_id, job.status, attempt.attempt_no
             """, (status, remote_id, Json(usage), job_id, dispatch_id))
             row = cursor.fetchone()
             if row:
-                self._append_generation_event(connection, row, JobPhase.SUBMITTED)
-                self._append_generation_event(connection, row, JobPhase.RESPONDED)
+                self._append_generation_event(connection, row, JobPhase.RESPONDED,
+                                              attempt_no=row["attempt_no"], usage=usage)
 
         # Record completion of the job's receipt update separately. Rejection here
         # leaves the original ID, the attempt and its audit evidence available.
@@ -683,28 +742,68 @@ class Store:
                 FROM generation_jobs AS job
                 WHERE attempt.id=%s AND attempt.kind='poll' AND attempt.receipt_status IS NULL
                   AND job.id=%s AND job.id=attempt.job_id
-                RETURNING job.id, job.event_request_id, job.status
+                RETURNING job.id, job.event_request_id, job.status, attempt.attempt_no
             """, (status, Json(usage), attempt_id, job_id))
             row = cursor.fetchone()
             if row:
-                self._append_generation_event(connection, row, JobPhase.RESPONDED)
+                self._append_generation_event(connection, row, JobPhase.RESPONDED,
+                                              attempt_no=row["attempt_no"], usage=usage)
 
     @staticmethod
-    def _append_generation_event(connection, row, phase, *, error_code=None):
+    def _generation_event_context(connection, row) -> EventContext:
+        request_id = uuid.UUID(str(row["event_request_id"]))
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                SELECT project.store_id, project.id, requester.id
+                FROM generation_jobs AS job JOIN projects AS project ON project.id=job.project_id_uuid
+                JOIN users AS requester ON requester.id=job.requested_by AND requester.store_id=project.store_id
+                WHERE job.id=%s
+            """, (row["id"],))
+            scope = cursor.fetchone()
+        return EventContext(request_id, *(uuid.UUID(part) for part in scope)) if scope else EventContext(request_id)
+
+    def _append_quota_audit(self, connection, row, action, authorization_id, count):
+        context = self._generation_event_context(connection, row)
+        if context.store_id:
+            append_audit_event(
+                connection, context, action, object_type=ObjectType.BUDGET_AUTHORIZATION,
+                object_id=uuid.UUID(authorization_id), usage={"image_count": count},
+            )
+
+    def _append_job_operation(self, connection, row, action, request_id, actor_id):
+        if request_id is None or actor_id is None:
+            return
+        context = self._generation_event_context(connection, row)
+        if context.store_id:
+            append_audit_event(
+                connection, EventContext(request_id, context.store_id, context.project_id, actor_id),
+                action, object_type=ObjectType.JOB, object_id=uuid.UUID(row["id"]),
+            )
+
+    def _append_generation_event(self, connection, row, phase, *, error_code=None, attempt_no=None, usage=None):
         try:
             job_id = uuid.UUID(row["id"])
         except ValueError:
             # Pre-migration imports may have non-UUID IDs. Preserve those records unchanged.
             return
-        append_legacy_generation_event(
-            connection, uuid.UUID(str(row["event_request_id"])), job_id,
-            phase, JobStatus(row["status"]), error_code=error_code,
-        )
+        context = self._generation_event_context(connection, row)
+        status = JobStatus(row["status"])
+        if context.store_id is None:
+            append_legacy_generation_event(connection, context.request_id, job_id, phase, status, error_code=error_code)
+            return
+        if attempt_no is None and phase in (JobPhase.STATUS_CHANGED, JobPhase.SAVED, JobPhase.RECOVERED):
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT max(attempt_no) FROM generation_provider_attempts WHERE job_id=%s", (row["id"],))
+                attempt_no = cursor.fetchone()[0]
+        append_job_event(connection, context, job_id, phase, status, attempt_no=attempt_no,
+                         error_code=error_code, usage=usage)
 
-    def record_system_error(self, context: EventContext, component: SystemComponent, code: ErrorCode):
+    def record_system_errors(self, context: EventContext, errors: list[tuple[SystemComponent, ErrorCode]]):
         try:
-            with self.database() as connection:
-                append_system_error(connection, context, component, code)
+            with self.database(connect_timeout=2) as connection, connection.cursor() as cursor:
+                cursor.execute("SET LOCAL statement_timeout = '2s'")
+                for component, code in errors:
+                    append_system_error(connection, context, component, code)
         except psycopg2.Error:
             # Diagnostics already include the request ID when the event store is unavailable.
             return

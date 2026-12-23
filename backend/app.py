@@ -141,13 +141,20 @@ def create_app() -> FastAPI:
     def diagnostic_id(request: Request) -> str:
         return str(request_id_for(request))
 
+    def diagnostic_context(request: Request) -> EventContext:
+        access = getattr(request.state, "diagnostic_access", None)
+        return EventContext(
+            request_id_for(request), store_id=access.store_id if access else None,
+            actor_id=access.user_id if access else None,
+        )
+
     @app.exception_handler(StorageUnavailable)
     async def storage_unavailable(request, error):
         incident = diagnostic_id(request)
         logger.warning("Storage unavailable request_id=%s", incident)
         await run_in_threadpool(
-            store.record_system_error, EventContext(request_id_for(request)),
-            SystemComponent.OBJECT_STORAGE, ErrorCode.STORAGE_UNAVAILABLE,
+            store.record_system_errors, diagnostic_context(request),
+            [(SystemComponent.OBJECT_STORAGE, ErrorCode.STORAGE_UNAVAILABLE)],
         )
         return JSONResponse({"detail": str(error), "request_id": incident}, status_code=503)
 
@@ -161,6 +168,10 @@ def create_app() -> FastAPI:
     async def schema_unavailable(request, error):
         incident = diagnostic_id(request)
         logger.warning("Database schema not ready request_id=%s", incident)
+        await run_in_threadpool(
+            store.record_system_errors, diagnostic_context(request),
+            [(SystemComponent.DATABASE, ErrorCode.SCHEMA_NOT_READY)],
+        )
         return JSONResponse({"detail": "任务库未就绪，请检查迁移状态", "request_id": incident}, status_code=503)
 
     def current_access(request: Request):
@@ -170,7 +181,9 @@ def create_app() -> FastAPI:
         with store.database() as connection:
             accounts = Accounts(connection, request_id_for(request))
             if accounts.authenticate(cookie):
-                return accounts.access()
+                access = accounts.access()
+                request.state.diagnostic_access = access
+                return access
 
     def project_record_visible(access, record: dict) -> bool:
         if access is None:
@@ -273,9 +286,14 @@ def create_app() -> FastAPI:
 
     @app.get("/api/system/health")
     def readiness(request: Request):
-        if not has_credentials(request, "bearer", health_token):
-            raise HTTPException(401, "需要诊断访问凭证", headers={"WWW-Authenticate": "Bearer"})
-        result = store.runtime_status()
+        maintenance = has_credentials(request, "bearer", health_token)
+        if not maintenance:
+            access = current_access(request)
+            if access is None:
+                raise HTTPException(401, "需要诊断访问凭证", headers={"WWW-Authenticate": "Bearer"})
+            if access.role != "owner":
+                raise HTTPException(403, "仅负责人可查看健康状态")
+        result = store.runtime_status(include_details=maintenance)
         storage_status = {"public": store.storage_status("public")}
         if generation_storage() == "private":
             storage_status["private"] = store.storage_status("private")
@@ -287,6 +305,16 @@ def create_app() -> FastAPI:
         if not ready:
             logger.warning("Readiness degraded request_id=%s database=%s schema=%s worker=%s storage=%s",
                            result["request_id"], result["database"], result["schema"], result["worker"], storage_status)
+            if result["database"] == "ok":
+                errors = []
+                if result["schema"] != "ok":
+                    errors.append((SystemComponent.DATABASE, ErrorCode.SCHEMA_NOT_READY))
+                if result["worker"] == "stale":
+                    errors.append((SystemComponent.WORKER, ErrorCode.WORKER_UNAVAILABLE))
+                if any(status != "ok" for status in storage_status.values()):
+                    errors.append((SystemComponent.OBJECT_STORAGE, ErrorCode.STORAGE_UNAVAILABLE))
+                if errors:
+                    store.record_system_errors(diagnostic_context(request), errors)
         return JSONResponse(result, status_code=200 if ready else 503)
 
     @app.get("/api/session")
@@ -606,7 +634,7 @@ def create_app() -> FastAPI:
         if not record:
             raise HTTPException(404, "任务不存在")
         access = enforce(request, "job.cancel", record) if server else None
-        if not store.cancel_job(str(job_id)):
+        if not store.cancel_job(str(job_id), request_id=request_id_for(request), actor_id=access.user_id if access else None):
             raise HTTPException(409, "只有尚未执行的任务可取消，已提交请求需等待原结果")
         return {"status": "cancelled"}
 
@@ -615,9 +643,10 @@ def create_app() -> FastAPI:
         record = store.job(str(job_id))
         if not record:
             raise HTTPException(404, "任务不存在")
-        enforce(request, "job.recover", record) if server else None
+        access = enforce(request, "job.recover", record) if server else None
         from_cache = has_cached_response(str(job_id))
-        if not store.recover_job(str(job_id), from_cache=from_cache):
+        if not store.recover_job(str(job_id), from_cache=from_cache, request_id=request_id_for(request),
+                                 actor_id=access.user_id if access else None):
             raise HTTPException(409, "该任务当前无法恢复，请先核对原任务及供应商使用记录")
         return {"status": "queued", "action": "save_existing_response" if from_cache else "poll_existing_request"}
 
@@ -691,6 +720,7 @@ def create_app() -> FastAPI:
 
     app.include_router(create_accounts_router(store.database))
     app.include_router(create_events_router(store.database, current_access=current_access,
+                                           resolve_job_project=store.resolve_job_project,
                                             verify_export_csrf=valid_write, authorize_export=authorize_export))
     return app
 

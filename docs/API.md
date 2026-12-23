@@ -220,7 +220,7 @@
 | <a id="api-23"></a>T-23 | `POST /jobs`、`GET /jobs/{id}` | 项目/探索授权、尝试号、候选、费用状态 |
 | <a id="api-24"></a>T-24 | `GET /projects/{id}/impact?draft_id=…` | 命中依赖、可复用项和需重审的版本 |
 | <a id="api-25"></a>T-25 | `GET /me/tasks`、各业务确认接口共用审批服务 | 目标版本、决定、审计编号、已关闭及新待办 |
-| <a id="api-26"></a>T-26 | `GET /projects/{id}/timeline`、`GET /jobs/{id}/events`、`GET /audit-events` | 授权范围内可按 request_id 追查的事件 |
+| <a id="api-26"></a>T-26 | `GET /projects/{id}/timeline`、`GET /jobs/{id}/events`、`GET /audit-events`、`GET /system/errors` | 授权范围内可按 request_id 追查的事件 |
 | <a id="api-27"></a>T-27 | 内部 reserve、settle、mark_unknown 操作 | 预算占用、数量、币种或未知状态与结算分录 |
 | <a id="api-28"></a>T-28 | `POST /billing/usage-imports`、`POST /billing/charges/{id}/reconcile` | 匹配预览、差异、证据和修正分录 |
 | <a id="api-29"></a>T-29 | `GET /me/notifications`、`POST /notifications/{id}/read` | 本人通知、未读数与有效工作项入口 |
@@ -256,3 +256,15 @@
 已登录的请求人在可访问项目提交新任务时，缺少授权、授权失效、范围不匹配或额度不足会返回 403。项目审计写入一条 `permission_denied`，使用 `authorization_invalid` 错误码及与响应 `X-Request-ID` 相同的服务端编号。运营因缺少有效项目成员身份而被拒绝读取授权列表时记录 `project_access_denied`。运营尝试创建或撤回授权时返回 403 并记录 `access_denied`。拒绝审计仅记录店铺、请求人、同店项目和允许的事件字段。
 
 Worker 使用独立服务身份。每次新提交按持久化任务复核授权范围并占用额度，进入供应商适配器前在派发锁内再次核对任务、授权和参考图归属。确认在调用前拒绝时，同一事务将任务置为失败、归还已占用的调用及图片额度并记录授权拒绝审计。负责人退出浏览器后，有效授权继续执行。已派发任务沿原请求保存和轮询，结果不明时保留额度待核对。拒绝审计记录服务端 request_id 和错误码。
+
+<a id="event-diagnostics"></a>
+
+## 任务事件与健康诊断
+
+`GET /api/jobs/{id}/events?request_id={id}` 通过持久化任务解析店铺和项目，允许同店负责人及当前项目运营读取。历史工作台任务、其他店铺任务和运营已离开的项目返回 403。查询支持叠加时间、对象和错误码筛选，以及 `before_id` 和 `limit` 分页。
+
+任务事件沿用创建时的 `X-Request-ID` 和发起人。负责人可按取消或恢复请求的 `X-Request-ID` 查询操作审计，其中记录实际操作者和任务 UUID。成员变更审计区分新增、恢复和移除，`object_type=user`、`object_id` 为受影响成员，`project_id` 为同店项目。
+
+`submitted` 表示本地获准进入派发窗口，供应商收件仍待确认。`responded` 表示适配器结果已作为原尝试的回执登记。`poll_started` 表示沿原上游任务轮询。明确超时用 `provider_timeout`，与 `uncertain` 状态一起保留并等待核对。尝试号按任务递增，用量只带白名单内的非负整数。
+
+`GET /api/system/health` 接受负责人的有效会话，返回依赖状态及 `X-Request-ID`。数据库可用时，负责人可在 `GET /api/system/errors?request_id={id}` 查询该请求产生的同店故障码。运维可用部署 Bearer 凭证获取心跳、队列和最近任务错误，探针事件保留为内部记录。数据库不可用时，以同一请求号查服务日志。

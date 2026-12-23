@@ -399,7 +399,7 @@ def worker_heartbeats(runtime):
 
 def dependency_health(runtime):
     with runtime.web("only") as (web, _):
-        require_status(web.get("/api/system/health"), 401)
+        require_status(web.get("/api/system/health", headers={"Cookie": ""}), 401)
 
         def check(label, status, field, expected):
             assert require_status(web.get("/api/health"), 200).json() == LIVE
@@ -412,6 +412,15 @@ def dependency_health(runtime):
             print(f"{label}: live=200, readiness={status}, {field}={result[field]}, request_id={incident}", flush=True)
             return result
 
+        def owner_incident(expected_code):
+            health = require_status(web.get("/api/system/health"), 503)
+            incident = health.headers["X-Request-ID"]
+            assert health.json()["request_id"] == incident
+            assert {"queue", "recent_job_error", "last_heartbeat_at", "worker_heartbeats"}.isdisjoint(health.json())
+            errors = require_status(web.get("/api/system/errors", params={"request_id": incident}), 200).json()["items"]
+            assert [row["error_code"] for row in errors] == [expected_code]
+            print(f"Owner lookup: {expected_code}, request_id={incident}", flush=True)
+
         with runtime.worker("only"):
             eventually("ready Web and Worker", lambda: runtime.ready(web).status_code == 200)
             check("Healthy", 200, "status", "ready")
@@ -420,7 +429,11 @@ def dependency_health(runtime):
         with runtime.db.database() as connection, connection.cursor() as cursor:
             cursor.execute("UPDATE generation_worker_heartbeats SET seen_at=now()-interval '91 seconds'")
             assert cursor.rowcount == 1
-        check("Worker exited and heartbeat aged 91s", 503, "worker", "stale")
+        maintenance = check("Worker exited and heartbeat aged 91s", 503, "worker", "stale")
+        assert require_status(web.get("/api/system/errors", params={
+            "request_id": maintenance["request_id"],
+        }), 200).json()["items"] == []
+        owner_incident("worker_unavailable")
 
         with runtime.worker("after"):
             eventually("readiness after restarting Worker", lambda: runtime.ready(web).status_code == 200)
@@ -429,10 +442,15 @@ def dependency_health(runtime):
             os.kill(int(os.environ["JD_QA_S3_PID"]), signal.SIGTERM)
             result = check("S3Proxy process stopped", 503, "storage", {"public": "unavailable", "private": "unavailable"})
             assert result["worker"] == result["database"] == "ok"
+            owner_incident("storage_unavailable")
             checked_run([
                 os.environ["JD_QA_PG_CTL"], "-D", runtime.root / "postgres", "-m", "fast", "-t", "10", "-w", "stop",
             ], os.environ, timeout=15)
             check("PostgreSQL process stopped", 503, "database", "unavailable")
+            health = require_status(web.get("/api/system/health"), 503)
+            incident = health.headers["X-Request-ID"]
+            assert health.json()["request_id"] == incident
+            assert f"request_id={incident}" in (runtime.root / "web-only.log").read_text(encoding="utf-8")
 
 
 CASES = {

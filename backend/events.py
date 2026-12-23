@@ -33,11 +33,18 @@ class AuditAction(StrEnum):
     OWNER_TRANSFER_CANCELLED = "owner_transfer_cancelled"
     OWNER_RECOVERED = "owner_recovered"
     PROJECT_MEMBERSHIP_CHANGED = "project_membership_changed"
+    PROJECT_MEMBER_ADDED = "project_member_added"
+    PROJECT_MEMBER_RESTORED = "project_member_restored"
+    PROJECT_MEMBER_REMOVED = "project_member_removed"
     PROJECT_UPDATED = "project_updated"
     APPROVAL_DECIDED = "approval_decided"
     ASSET_SAVED = "asset_saved"
     ASSET_ACCESSED = "asset_accessed"
     BUDGET_RESERVED = "budget_reserved"
+    QUOTA_CONSUMED = "quota_consumed"
+    QUOTA_RELEASED = "quota_released"
+    JOB_CANCELLED = "job_cancelled"
+    JOB_RECOVERED = "job_recovered"
     CHARGE_RECORDED = "charge_recorded"
     BILLING_RECONCILED = "billing_reconciled"
     EXPORT_DOWNLOAD_ISSUED = "export_download_issued"
@@ -70,6 +77,7 @@ class JobPhase(StrEnum):
     CLAIMED = "claimed"
     PREPARED = "prepared"
     SUBMITTED = "submitted"
+    POLL_STARTED = "poll_started"
     RESPONDED = "responded"
     PROGRESSED = "progressed"
     SAVED = "saved"
@@ -99,6 +107,7 @@ class SystemComponent(StrEnum):
 class ErrorCode(StrEnum):
     STARTUP_FAILED = "startup_failed"
     DATABASE_UNAVAILABLE = "database_unavailable"
+    SCHEMA_NOT_READY = "schema_not_ready"
     STORAGE_UNAVAILABLE = "storage_unavailable"
     SAVE_FAILED = "save_failed"
     WORKER_UNAVAILABLE = "worker_unavailable"
@@ -188,11 +197,13 @@ def append_audit_event(
     connection, context: EventContext, action: AuditAction, *,
     object_type: ObjectType, object_id: UUID | None = None, object_version: int | None = None,
     outcome: AuditOutcome = AuditOutcome.SUCCEEDED, error_code: ErrorCode | None = None,
+    usage: Mapping | None = None,
 ) -> int:
     """Write on the same connection as the audited change. The caller commits."""
     return _append(
         connection, context, "audit", _code(AuditAction, action), _code(AuditOutcome, outcome),
         object_type=object_type, object_id=object_id, object_version=object_version, error_code=error_code,
+        usage=_usage_counts(usage),
     )
 
 
@@ -202,16 +213,20 @@ def append_job_event(
     error_code: ErrorCode | None = None, usage: Mapping | None = None,
 ) -> int:
     """Keep the original request ID and attempt number when polling or recovering."""
-    usage = {} if usage is None else usage
-    counts = {
-        key: usage[key] for key in _USAGE_FIELDS
-        if key in usage and type(usage[key]) is int and 0 <= usage[key] <= 2**63 - 1
-    }
     return _append(
         connection, context, "job", _code(JobPhase, phase), _code(JobStatus, status),
         object_type=ObjectType.JOB, object_id=job_id, attempt_no=attempt_no,
-        charge_record_id=charge_record_id, error_code=error_code, usage=counts,
+        charge_record_id=charge_record_id, error_code=error_code, usage=_usage_counts(usage),
     )
+
+
+def _usage_counts(usage: Mapping | None) -> dict:
+    if not isinstance(usage, Mapping):
+        return {}
+    values = {key: usage.get(key) for key in _USAGE_FIELDS}
+    if "image_count" not in usage:
+        values["image_count"] = usage.get("images")
+    return {key: value for key, value in values.items() if type(value) is int and 0 <= value <= 2**63 - 1}
 
 
 def append_system_error(

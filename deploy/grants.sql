@@ -6,8 +6,8 @@ GRANT USAGE ON SEQUENCE public.event_ids TO jd_visual_runtime, jd_visual_recover
 
 GRANT SELECT ON public.migration_history TO jd_visual_runtime;
 GRANT SELECT, INSERT, UPDATE ON public.generation_jobs TO jd_visual_runtime;
-GRANT SELECT (id, job_id, kind, receipt_status), INSERT (id, job_id, kind, remote_id),
-    UPDATE (receipt_status, remote_id, usage)
+GRANT SELECT (id, job_id, kind, receipt_status, attempt_no, handed_off_at),
+    INSERT (id, job_id, kind, remote_id, attempt_no), UPDATE (receipt_status, remote_id, usage, handed_off_at)
     ON public.generation_provider_attempts TO jd_visual_runtime;
 GRANT SELECT, INSERT ON public.generation_assets TO jd_visual_runtime;
 GRANT SELECT, DELETE, INSERT (id, job_id, project_id_uuid, storage_location, object_key, mime, byte_size, content_digest, metadata),

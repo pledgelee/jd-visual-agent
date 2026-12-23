@@ -85,9 +85,9 @@ def create_events_router(
 
     database() commits or rolls back. current_access returns EventAccess or None
     for an absent or revoked session. resolve_job_project(connection, store_id,
-    job_id) returns the current authorized-scope project UUID or None for an
-    unbound, legacy or out-of-store job. verify_export_csrf validates the current
-    session's CSRF proof.
+    job_id) resolves the persisted same-store project or returns None for an
+    unbound, legacy or out-of-store job. The query also checks the current project
+    membership in EventAccess. verify_export_csrf validates the session's CSRF proof.
     """
     router = APIRouter(prefix="/api", route_class=EventRoute)
 

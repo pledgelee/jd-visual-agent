@@ -154,6 +154,8 @@ def check_provider_receipts():
     assert created and store.claim(worker)["id"] == job_id
     store.prepare_job_submission(job_id, worker)
     dispatch_id = store.begin_job_dispatch(job_id, worker)
+    with store.dispatch_handoff(job_id, worker, dispatch_id) as enter_adapter:
+        enter_adapter()
     store.record_submission_receipt(job_id, dispatch_id, "pending", remote_id, {"images": 1})
     job = store.job(job_id)
     assert job["dispatch_receipt_status"] == "pending"
@@ -169,10 +171,11 @@ def check_provider_receipts():
 
     with store.database() as connection, connection.cursor() as cursor:
         cursor.execute("""
-            SELECT id::text, kind, receipt_status
+            SELECT id::text, kind, receipt_status, attempt_no, handed_off_at IS NOT NULL
             FROM generation_provider_attempts WHERE job_id=%s ORDER BY kind
         """, (job_id,))
-        assert cursor.fetchall() == [(poll_id, "poll", "succeeded"), (dispatch_id, "submit", "pending")]
+        assert cursor.fetchall() == [(poll_id, "poll", "succeeded", 2, False),
+                                     (dispatch_id, "submit", "pending", 1, True)]
         cursor.execute("""
             SELECT action FROM events WHERE object_id=%s AND action IN ('submitted', 'responded') ORDER BY id
         """, (job_id,))

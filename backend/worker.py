@@ -120,7 +120,7 @@ class Worker:
                             raise
                         message = str(error) if isinstance(error, ProviderError) else "上游查询暂时中断，将沿原任务编号重试"
                         self.store.update_job(job_id, "waiting", worker_id=self.id, error=message,
-                                              error_code=ErrorCode.PROVIDER_FAILED)
+                                              error_code=provider_error_code(error))
                         return True
                     try:
                         self.store.record_poll_receipt(job_id, attempt_id, result.status, result.usage)
@@ -163,11 +163,14 @@ class Worker:
                     dispatch_id = self.store.begin_job_dispatch(job_id, self.id)
                     submit = provider.submit
                     handoff_scope = {"prepared_job": job} if requires_authorization or project_id else {}
-                    with self.store.dispatch_handoff(job_id, self.id, dispatch_id, **handoff_scope) as verify:
-                        verify()
+                    with self.store.dispatch_handoff(job_id, self.id, dispatch_id, **handoff_scope) as enter_adapter:
+                        enter_adapter()
                         # From this point a provider request may have been made.
                         reservation = None
-                        result = submit(request, reference)
+                        try:
+                            result = submit(request, reference)
+                        except httpx.TimeoutException as error:
+                            raise ProviderError("上游请求超时，请核对供应商使用记录", uncertain=True) from error
                     if result.remote_id is not None and (
                         not isinstance(result.remote_id, str) or not result.remote_id.strip()
                         or not result.remote_id.isprintable() or len(result.remote_id.encode("utf-8")) > 1024
@@ -209,7 +212,7 @@ class Worker:
         except ProviderError as error:
             self.store.update_job(
                 job_id, "uncertain" if error.uncertain else "failed", worker_id=self.id, error=str(error),
-                error_code=ErrorCode.PROVIDER_FAILED,
+                error_code=provider_error_code(error),
             )
         except AuthorizationDenied:
             self.store.deny_job_submission(job_id, self.id, reservation=reservation)
@@ -259,6 +262,15 @@ class Worker:
                     self.store.clear_heartbeat(self.id)
                 except Exception:
                     logger.warning("Could not clear generation worker heartbeat")
+
+
+def provider_error_code(error: Exception) -> ErrorCode:
+    transport = error.__cause__ if isinstance(error, ProviderError) else error
+    if isinstance(transport, httpx.TimeoutException):
+        return ErrorCode.PROVIDER_TIMEOUT
+    if isinstance(transport, httpx.RemoteProtocolError):
+        return ErrorCode.PROVIDER_PROTOCOL_ERROR
+    return ErrorCode.PROVIDER_FAILED
 
 
 def main():
