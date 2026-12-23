@@ -1,0 +1,6 @@
+{
+  "host": "host.invalid",
+  "ssh_user": "example_tunnel",
+  "pg_user": "example_postgres",
+  "minio_access_key": "example_minio"
+}

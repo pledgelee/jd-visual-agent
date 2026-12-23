@@ -1,0 +1,8 @@
+fastapi==0.168.3
+uvicorn==0.58.0
+httpx==0.29.0
+psycopg2-binary==2.9.13
+botocore==1.45.5
+Pillow==13.0.0
+pywin32==312; sys_platform == "win32"
+paramiko==5.1.0

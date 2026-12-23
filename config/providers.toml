@@ -1,0 +1,17 @@
+# 同协议的新服务商复制一个 providers 区块，密钥通过环境变量或 DPAPI 引用。
+[[providers]]
+id = "omyai"
+name = "OMYAI"
+base_url = "https://omyai.vip"
+adapter = "openai_images"
+api_key_env = "OMYAI_API_KEY"
+credential_file = "omyai_api.dpapi"
+default_model = "gpt-image-2.6-flare-special"
+timeout_seconds = 300
+discover = true
+sizes = ["1024x1024", "1536x1024", "1024x1536"]
+qualities = ["low", "medium", "high", "auto"]
+operations = ["generate", "edit"]
+# /v1/models 的 supported_endpoint_types 用于识别生图能力。
+# 新服务商不返回能力标记时，在 models 中显式列出已确认的模型。
+models = []

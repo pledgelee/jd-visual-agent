@@ -1,0 +1,1399 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>V1 产品原型｜京东新品视觉智能体</title>
+<style>
+:root{--ink:#172722;--muted:#71807a;--paper:#f4f7f3;--card:#fff;--line:#dce6df;--green:#104c3b;--lime:#d9f47c;--gold:#b66a20;--red:#a9463a;--shadow:0 16px 46px rgba(16,61,45,.09)}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.55 Inter,"PingFang SC","Microsoft YaHei",system-ui,sans-serif}button{font:inherit;cursor:pointer}.prototype-note{position:fixed;z-index:50;top:12px;left:50%;transform:translateX(-50%);padding:6px 12px;border:1px solid #e8d1aa;background:#fff7e9;color:#8b561d;border-radius:999px;font-size:11px;font-weight:700;box-shadow:0 6px 20px #4b321315}.variant{display:none;min-height:100vh;padding-bottom:100px}.variant.active{display:block}.btn{border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:10px;padding:9px 13px}.btn:hover{border-color:#9bc2ac;background:#f6fbf7}.btn.primary{background:var(--green);border-color:var(--green);color:#fff}.btn.subtle{background:#edf5ee;color:var(--green)}.eyebrow{font-size:11px;text-transform:uppercase;letter-spacing:.13em;color:#799086;font-weight:800}.muted{color:var(--muted)}.pill{display:inline-flex;align-items:center;gap:5px;border-radius:999px;padding:5px 9px;background:#eef6ef;color:var(--green);font-size:11px;font-weight:700}.pill.gold{background:#fff1dc;color:#95601f}.dot{display:inline-block;width:7px;height:7px;background:#48a878;border-radius:50%}.card{background:var(--card);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow)}h1{font-size:30px;line-height:1.12;letter-spacing:-.04em;margin:0 0 8px}h2{font-size:21px;letter-spacing:-.03em;margin:0 0 6px}h3{font-size:15px;margin:0 0 5px}.topbar{height:70px;border-bottom:1px solid var(--line);background:#ffffffdd;backdrop-filter:blur(12px);display:flex;align-items:center;justify-content:space-between;padding:0 28px;position:sticky;top:0;z-index:10}.brand{display:flex;align-items:center;gap:11px;font-weight:800;font-size:16px}.brand-mark{width:31px;height:31px;border-radius:10px;background:var(--green);display:grid;place-items:center;color:var(--lime);font-weight:900}.top-actions{display:flex;gap:8px;align-items:center}.user-dot{width:31px;height:31px;border-radius:50%;background:#dceddd;color:var(--green);display:grid;place-items:center;font-weight:800}.layout-a{display:grid;grid-template-columns:245px 1fr;min-height:calc(100vh - 70px)}.sidebar{border-right:1px solid var(--line);background:#f8faf7;padding:28px 17px}.project-mini{padding:15px;background:#fff;border:1px solid var(--line);border-radius:14px;margin:20px 0}.project-mini strong{display:block;margin:7px 0 2px}.nav-list{display:grid;gap:4px}.nav-list button{border:0;background:transparent;text-align:left;padding:11px 12px;border-radius:10px;color:var(--muted);font-size:13px}.nav-list button.active,.nav-list button:hover{background:#e4f1e8;color:var(--green);font-weight:700}.main-a{padding:34px clamp(22px,5vw,66px);max-width:1160px}.head-row{display:flex;justify-content:space-between;align-items:flex-start;gap:20px;margin-bottom:26px}.head-actions{display:flex;gap:8px}.stepper{display:grid;grid-template-columns:repeat(7,1fr);gap:0;margin-bottom:24px}.step{text-align:center;color:#8b9993;font-size:11px;position:relative}.step:not(:last-child):after{content:"";height:2px;background:#d5e2d9;position:absolute;top:13px;left:50%;width:100%;z-index:0}.step-index{position:relative;z-index:1;width:27px;height:27px;border-radius:50%;margin:0 auto 6px;background:#e6ede8;color:#75857e;display:grid;place-items:center;font-size:11px;font-weight:800;border:4px solid var(--paper)}.step.done{color:var(--green)}.step.done .step-index{background:#ccebd5;color:var(--green)}.step.current{color:var(--green);font-weight:800}.step.current .step-index{background:var(--green);color:#fff}.content-a{display:grid;grid-template-columns:minmax(0,1.42fr) minmax(260px,.58fr);gap:16px}.panel{padding:21px}.panel-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:16px}.upload-zone{border:1.5px dashed #a8c5b1;border-radius:14px;padding:26px;text-align:center;background:#f7fcf8;margin-bottom:15px}.upload-icon{width:39px;height:39px;background:#ddefdf;color:var(--green);border-radius:12px;display:grid;place-items:center;margin:0 auto 9px;font-size:19px;font-weight:800}.sku-table{width:100%;border-collapse:collapse;font-size:12px}.sku-table th{text-align:left;color:var(--muted);font-weight:600;background:#f6f9f6}.sku-table th,.sku-table td{padding:11px 10px;border-bottom:1px solid #edf1ee}.status-ok{color:var(--green);font-weight:700}.status-warn{color:var(--gold);font-weight:700}.side-card{padding:18px;margin-bottom:13px}.fact{display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid #edf1ee;gap:10px;font-size:12px}.fact:last-child{border:0}.checklist{display:grid;gap:10px}.check{display:flex;gap:9px;align-items:flex-start;font-size:12px}.check-icon{width:18px;height:18px;border-radius:5px;background:#d8f0df;color:var(--green);display:grid;place-items:center;font-size:11px;flex:none}.approval{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:12px;background:#fff8e9;border:1px solid #f1dfbb;border-radius:11px;margin-top:16px;color:#78531e;font-size:12px}.layout-b{max-width:1320px;margin:0 auto;padding:28px 28px 120px}.chat-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:22px}.chat-grid{display:grid;grid-template-columns:minmax(350px,.75fr) minmax(450px,1.25fr);gap:18px}.chat-panel{padding:22px;display:flex;flex-direction:column;min-height:690px}.chat-title{display:flex;align-items:center;gap:10px;margin-bottom:20px}.agent-avatar{width:39px;height:39px;background:var(--green);color:var(--lime);border-radius:13px;display:grid;place-items:center;font-weight:900}.messages{display:grid;gap:14px;flex:1;align-content:start}.bubble{max-width:88%;padding:12px 14px;border-radius:14px;font-size:13px}.bubble.ai{background:#eef6ef;border-top-left-radius:4px}.bubble.user{justify-self:end;background:var(--green);color:#fff;border-top-right-radius:4px}.bubble small{display:block;font-size:10px;opacity:.65;margin-bottom:4px}.composer{border:1px solid var(--line);border-radius:13px;padding:10px;background:#fafcf9;display:flex;gap:8px;margin-top:19px}.composer input{border:0;background:transparent;outline:0;flex:1;font:inherit;color:var(--ink)}.artifact-panel{padding:22px;min-height:690px}.artifact-tabs{display:flex;gap:5px;border-bottom:1px solid var(--line);padding-bottom:11px;margin-bottom:19px}.artifact-tabs button{border:0;background:transparent;color:var(--muted);padding:8px 11px;border-radius:8px}.artifact-tabs button.active{background:#e8f3eb;color:var(--green);font-weight:750}.direction-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:11px}.direction{border:1.5px solid var(--line);border-radius:12px;padding:12px;min-height:160px;cursor:pointer}.direction.selected,.direction:hover{border-color:#52a274;background:#f4fbf5}.mock-image{height:80px;border-radius:9px;background:linear-gradient(135deg,#e9d5b9,#faf3e6 47%,#a8c9b2);margin-bottom:10px}.direction strong{font-size:13px}.direction span{font-size:11px;color:var(--muted);display:block}.timeline{display:grid;gap:9px}.shot{display:grid;grid-template-columns:28px 84px 1fr auto;gap:10px;align-items:center;padding:10px;border:1px solid var(--line);border-radius:11px}.shot-no{width:25px;height:25px;border-radius:50%;background:#e9f3eb;color:var(--green);display:grid;place-items:center;font-size:11px;font-weight:800}.shot-thumb{height:44px;border-radius:7px;background:linear-gradient(135deg,#d9e9d9,#f4e0c4)}.shot p{font-size:12px;margin:0}.shot small{font-size:10px;color:var(--muted)}.layout-c{max-width:1380px;margin:0 auto;padding:29px 29px 120px}.c-head{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:20px}.c-grid{display:grid;grid-template-columns:250px minmax(440px,1fr) 310px;gap:16px}.control-panel,.review-panel,.delivery-panel{padding:19px}.control-panel{background:#103f34;color:#fff;border-color:#103f34}.control-panel .muted{color:#b9d7c8}.control-nav{display:grid;gap:6px;margin:22px 0}.control-nav button{border:0;color:#c9dfd3;background:transparent;text-align:left;border-radius:9px;padding:10px;font-size:12px}.control-nav button.active,.control-nav button:hover{background:#1d604c;color:#fff}.progress-ring{height:118px;width:118px;border-radius:50%;margin:20px auto;background:conic-gradient(var(--lime) 0 62%,#28604f 62%);display:grid;place-items:center;position:relative}.progress-ring:after{content:"";width:87px;height:87px;background:#103f34;border-radius:50%;position:absolute}.progress-ring span{position:relative;z-index:1;color:var(--lime);font-size:23px;font-weight:800}.asset-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:11px}.asset{border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#fff}.asset-visual{height:132px;background:linear-gradient(145deg,#eee0c8,#f8f4e9 48%,#abcbb7);position:relative}.asset-visual.video{background:linear-gradient(145deg,#d6e5df,#e8d0b9)}.asset-visual:after{content:"白底图";position:absolute;left:8px;bottom:8px;background:#ffffffdd;color:var(--green);border-radius:5px;padding:3px 6px;font-size:10px;font-weight:800}.asset:nth-child(2) .asset-visual:after{content:"场景图"}.asset:nth-child(3) .asset-visual:after{content:"卖点图"}.asset:nth-child(4) .asset-visual:after{content:"细节图"}.asset:nth-child(5) .asset-visual:after{content:"SKU 奶白"}.asset:nth-child(6) .asset-visual:after{content:"主图视频"}.asset-info{padding:10px}.asset-info strong{font-size:12px}.asset-info span{display:block;font-size:10px;color:var(--muted);margin-top:2px}.review-item{display:flex;gap:9px;padding:11px 0;border-bottom:1px solid #edf1ee;font-size:12px}.review-item p{margin:0}.review-item small{color:var(--muted);display:block}.export-box{padding:13px;background:#eef7ef;border-radius:11px;margin:14px 0}.metric{display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid #edf1ee;font-size:12px}.metric b{color:var(--green)}.switcher{position:fixed;z-index:60;bottom:18px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:10px;background:#172d25;color:#fff;padding:8px 11px;border-radius:999px;box-shadow:0 12px 35px #102b2050}.switcher button{border:0;background:#ffffff1a;color:#fff;width:29px;height:29px;border-radius:50%;font-size:17px}.switcher button:hover{background:#ffffff35}.switch-label{font-size:12px;min-width:170px;text-align:center}.switch-label b{color:var(--lime)}.toast{position:fixed;right:22px;bottom:90px;background:#173e31;color:#fff;padding:12px 16px;border-radius:10px;box-shadow:var(--shadow);z-index:40;display:none}.toast.show{display:block}
+@media(max-width:1060px){.layout-a{grid-template-columns:205px 1fr}.content-a{grid-template-columns:1fr}.chat-grid{grid-template-columns:1fr}.chat-panel,.artifact-panel{min-height:unset}.c-grid{grid-template-columns:220px 1fr}.delivery-panel{grid-column:1/-1}}
+@media(max-width:720px){.prototype-note{top:auto;bottom:72px;left:14px;transform:none}.topbar{padding:0 15px}.top-actions .btn{display:none}.layout-a{display:block}.sidebar{border:0;border-bottom:1px solid var(--line);padding:17px}.sidebar .eyebrow,.project-mini{display:none}.nav-list{display:flex;overflow:auto}.nav-list button{white-space:nowrap}.main-a,.layout-b,.layout-c{padding:24px 15px 110px}.head-row,.c-head{display:block}.head-actions{margin-top:13px}.stepper{grid-template-columns:repeat(7,110px);overflow:auto;padding-bottom:5px}.content-a,.chat-grid,.c-grid{display:block}.panel,.chat-panel,.artifact-panel,.control-panel,.review-panel,.delivery-panel{margin-bottom:14px}.asset-grid{grid-template-columns:repeat(2,1fr)}.direction-grid{grid-template-columns:1fr}.shot{grid-template-columns:28px 65px 1fr}.shot .pill{display:none}.switch-label{min-width:145px}}
+</style>
+<style>
+.main-a{min-width:0}
+[hidden]{display:none!important}
+.btn:disabled,.nav-list button:disabled{cursor:not-allowed;opacity:.48}
+.workflow-hint{font-size:12px;color:#536c61;line-height:1.7}
+.workflow-copy{font-size:13px;color:#405e51;line-height:1.85}
+.workflow-confirm{padding:17px;margin-top:20px;background:#f1f7f2;border:1px solid var(--line);border-radius:11px}
+.workflow-confirm label{display:flex;align-items:flex-start;gap:8px;font-size:12px;margin-bottom:12px;cursor:pointer}
+.workflow-confirm label:last-child{margin-bottom:0}
+.workflow-confirm input,.workflow-review-item input{accent-color:var(--green);margin-top:4px;flex:none}
+.workflow-shot{padding:17px 0;border-bottom:1px solid var(--line);font-size:13px}
+.workflow-shot p{margin:6px 0;color:#405e51}
+.workflow-shot small{color:#61796d;font-size:12px}
+.workflow-directions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.workflow-direction{padding:8px;border-radius:12px;border:1px solid var(--line);background:#fff;text-align:left;color:var(--ink);min-width:0}
+.workflow-direction[aria-pressed=true]{border-color:var(--green);box-shadow:inset 0 0 0 1px var(--green);background:#f2f8f0}
+.workflow-direction strong,.workflow-direction small{display:block;margin:9px 3px 4px;font-size:12px}
+.workflow-direction small{font-size:10px;font-weight:400;color:#536c61}
+.workflow-preview{height:112px;border-radius:7px;position:relative;display:grid;place-items:center;overflow:hidden;background:linear-gradient(150deg,#f4e9d6 62%,#cfb18d 63%)}
+.workflow-preview.minimal{background:linear-gradient(150deg,#e4e9eb 62%,#c0cbcf 63%)}
+.workflow-preview.detail{background:linear-gradient(150deg,#d4cfbf 62%,#9b9e8b 63%)}
+.workflow-product{display:block;width:72%;max-width:125px;aspect-ratio:1.75;background:#f8f5e9;border-radius:11px 11px 7px 7px;box-shadow:inset -11px -10px 0 #c8c5b53b,8px 12px 16px #46372123;position:relative;margin-top:18px;transform:rotate(-5deg)}
+.workflow-product:before{content:"";position:absolute;top:10px;left:30%;width:44%;height:7px;border-radius:50%;background:#3e453b}
+.workflow-product:after{content:"";position:absolute;top:-25px;left:42%;width:30%;height:41px;background:#fffef9;clip-path:polygon(10% 3%,80% 0,100% 100%,0 100%);transform:skew(-8deg)}
+.workflow-storyboard{padding:0;list-style:none;font-size:12px}
+.workflow-storyboard li{border-left:2px solid #bed4c5;padding:5px 12px;margin:13px 0}
+.workflow-storyboard b,.workflow-storyboard span{display:block}
+.workflow-storyboard span{margin-top:5px;color:#536c61}
+.workflow-estimates{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:20px 0}
+.workflow-estimates>div{padding:14px 10px;border:1px solid var(--line);border-radius:11px;background:#f8fbf7}
+.workflow-estimates span,.workflow-estimates small{display:block;font-size:11px;color:#536c61}
+.workflow-estimates b{display:block;font-size:22px;color:var(--green);margin:6px 0}
+.workflow-facts{font-size:12px}
+.workflow-facts>div{display:grid;grid-template-columns:85px minmax(0,1fr);gap:10px;padding:12px 0;border-bottom:1px solid var(--line)}
+.workflow-facts dt{color:#536c61}.workflow-facts dd{margin:0}
+.workflow-progress{padding:18px 0}
+.workflow-progress-label{display:flex;justify-content:space-between;font-size:12px;gap:12px}
+.workflow-progress progress{margin-top:12px;width:100%;height:12px;accent-color:var(--green)}
+.workflow-field{display:block;font-size:12px;margin:15px 0;color:#405e51}
+.workflow-field select,.workflow-field textarea{display:block;margin-top:7px;width:100%;font:inherit;color:var(--ink);border:1px solid #bdcfc1;border-radius:8px;padding:9px;background:#fff;resize:vertical}
+.workflow-review-list{display:grid;gap:9px}
+.workflow-review-item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;padding:13px;border:1px solid var(--line);border-radius:10px}
+.workflow-review-item strong{font-size:12px}.workflow-review-item small{font-size:11px;color:#536c61;display:block;margin-top:4px}
+.workflow-review-actions{display:flex;align-items:center;gap:12px;font-size:11px;white-space:nowrap}
+.workflow-review-actions button{padding:0;border:0;color:var(--green);font:inherit;background:transparent;text-decoration:underline;text-underline-offset:3px}
+.workflow-review-actions label{display:flex;gap:5px;align-items:center;cursor:pointer}
+.workflow-review-actions input{margin:0}
+.workflow-package{list-style:none;padding:0;margin:17px 0;font-size:13px}
+.workflow-package li{padding:14px 0;border-bottom:1px solid var(--line)}
+.workflow-package b,.workflow-package span{display:block}
+.workflow-package span{color:#536c61;font-size:12px;margin-top:5px}
+.workflow-delivery-summary{padding:14px 16px;margin-bottom:22px;background:#eaf6e9;border-radius:10px;color:var(--green);font-size:13px}
+.workflow-preview-dialog{width:min(600px,calc(100% - 28px));padding:22px;border:1px solid var(--line);border-radius:16px;color:var(--ink);max-height:90vh;overflow:auto}
+.workflow-preview-dialog::backdrop{background:#0c2e2370}
+.workflow-preview-dialog header{display:flex;align-items:center;justify-content:space-between;gap:15px;margin-bottom:18px}
+.workflow-preview-dialog .workflow-preview{height:225px}.workflow-preview-dialog .workflow-product{max-width:230px}
+.workflow-preview-dialog pre{padding:15px;background:#f2f7f1;white-space:pre-wrap;font:12px/1.9 inherit;overflow-wrap:anywhere}
+.workflow-preview-dialog p{font-size:13px}
+.generation-start-path{display:block;overflow-wrap:anywhere;white-space:normal;padding:12px 14px;background:#f2f7f1;border:1px solid var(--line);border-radius:8px;font-size:12px;user-select:all;margin:12px 0}
+.generation-start-steps{padding-left:20px;color:#405e51;font-size:13px;line-height:1.85}
+.generation-start-steps li{margin:9px 0}
+.generation-connection-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:10px;margin-top:20px}
+.generation-entry[aria-busy=true]{opacity:.6;cursor:wait}
+@media(max-width:1150px){#a .head-row{flex-wrap:wrap}.workflow-directions{grid-template-columns:1fr}.workflow-direction{display:grid;grid-template-columns:110px minmax(0,1fr);column-gap:12px}.workflow-direction>.workflow-preview{grid-row:1/3;height:90px}.workflow-direction strong{align-self:end}.workflow-direction small{align-self:start}.workflow-review-item{grid-template-columns:1fr}.workflow-review-actions{justify-content:space-between}}
+@media(max-width:720px){.workflow-estimates{gap:6px}.workflow-estimates>div{padding:11px 8px}.workflow-estimates b{font-size:19px}.workflow-estimates small{font-size:10px}.workflow-confirm{padding:13px}.workflow-confirm>.btn{width:100%;white-space:normal}.workflow-facts>div{grid-template-columns:65px minmax(0,1fr)}.workflow-review-item{padding:11px}.workflow-preview-dialog{padding:17px}}
+.content-a>section{min-width:0}
+#a .panel-head>.pill{flex-shrink:0;white-space:nowrap}
+body>.switcher{position:relative;bottom:auto;left:auto;transform:none;width:max-content;max-width:calc(100% - 30px);margin:-70px auto 24px}
+.main-a>.topbar{margin-left:calc(-1 * clamp(22px,5vw,66px))!important;margin-right:calc(-1 * clamp(22px,5vw,66px))!important;padding-left:clamp(22px,5vw,66px)!important;padding-right:clamp(22px,5vw,66px)!important}
+[data-project-panel][hidden],#projectNext[hidden]{display:none}
+.project-stage-actions{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:13px;margin-top:22px;padding-top:18px;border-top:1px solid var(--line)}
+.project-stage-actions p{font-size:12px;color:#536c61;margin:0;flex:1 1 240px}
+.project-stage-actions button{flex-shrink:0}
+.project-facts-notice{background:#fff6e7;color:#81511e;border:1px solid #ecd7b7;border-radius:10px;padding:12px 14px;font-size:12px;margin-bottom:20px}
+.project-table-hint{font-size:12px;color:#536c61;margin:0 0 9px}
+.project-table-scroll{overflow-x:auto;max-width:100%;border:1px solid var(--line);border-radius:10px}
+.project-facts-table{border-collapse:collapse;width:100%;min-width:560px;text-align:left;font-size:12px}
+.project-facts-table th,.project-facts-table td{padding:13px 11px;border-bottom:1px solid #e7eee8;vertical-align:top}
+.project-facts-table thead th{background:#f6f9f6;color:#536c61;font-weight:500}
+.project-facts-table tbody th{font-weight:600;white-space:nowrap}
+.project-facts-table tr:last-child th,.project-facts-table tr:last-child td{border-bottom:0}
+.project-facts-table small{color:#536c61}
+.project-facts-table td:last-child{white-space:nowrap}
+.project-evidence-list{list-style:none;margin:14px 0 18px;padding:0}
+.project-evidence-list li{padding:12px 0;border-bottom:1px solid #e7eee8;font-size:12px}
+.project-evidence-list li:first-child{padding-top:0}
+.project-evidence-list li:last-child{border-bottom:0;padding-bottom:0}
+.project-evidence-list strong,.project-evidence-list span{display:block}
+.project-evidence-list span{color:#536c61;margin-top:4px}
+#projectFacts .side-card p{font-size:12px;margin-bottom:0;color:#536c61}
+@media(max-width:720px){.project-stage-actions{display:block}.project-stage-actions button{margin-top:14px;width:100%}.project-table-scroll{margin-inline:-4px}.project-facts-table{min-width:540px}.project-table-hint:after{content:" · 可左右滑动"}}
+.task-page{max-width:1380px;margin:0 auto;padding:0 32px 48px}
+.task-page .topbar{padding:0;background:transparent}
+.task-page .brand{font-size:16px}
+.task-heading{display:flex;justify-content:space-between;align-items:flex-end;gap:20px;margin:34px 0 24px}
+.task-heading p{margin:9px 0 0;color:var(--muted)}
+.task-account{display:flex;align-items:center;gap:9px;font-size:12px;color:var(--muted)}
+.task-account strong{color:var(--ink);font-size:13px}
+.task-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:24px}
+.task-metric{padding:18px 21px;text-align:left;border:1px solid var(--line);border-radius:14px;background:#fff;color:var(--muted)}
+.task-metric b{display:block;margin-top:6px;color:var(--ink);font-size:28px;line-height:1.2}
+.task-metric[aria-pressed=true]{border-color:var(--green);background:#edf6ee;box-shadow:inset 0 0 0 1px var(--green)}
+.task-metric[data-filter=todo] b{color:#985218}
+.task-board{overflow:hidden;box-shadow:0 10px 30px #103d2d08}
+.task-toolbar{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:0 22px;border-bottom:1px solid var(--line)}
+.task-tabs{display:flex;gap:25px;flex-shrink:0}
+.task-tab{border:0;border-bottom:3px solid transparent;background:transparent;padding:18px 0 15px;color:var(--muted);white-space:nowrap}
+.task-tab[aria-pressed=true]{color:var(--green);font-weight:700;border-bottom-color:var(--green)}
+.task-search{display:flex;gap:8px;align-items:center;color:var(--muted);font-size:12px;white-space:nowrap}
+.task-search input{font:inherit;font-size:13px;width:230px;min-width:0;padding:9px 12px;color:var(--ink);border:1px solid var(--line);border-radius:9px;background:#fafcf9}
+.task-summary{padding:12px 22px;font-size:12px;color:var(--muted);background:#fbfdfb;border-bottom:1px solid var(--line)}
+.task-table{width:100%;border-collapse:collapse;text-align:left;font-size:13px}
+.task-table th{padding:12px 16px;font-size:12px;color:var(--muted);background:#f6f9f6;font-weight:500;white-space:nowrap}
+.task-table td{padding:18px 16px;border-top:1px solid #e8eeea;vertical-align:middle}
+.task-table th:first-child,.task-table td:first-child{padding-left:22px;width:24%}
+.task-table th:last-child,.task-table td:last-child{padding-right:22px;text-align:right;white-space:nowrap}
+.task-table td small{display:block;margin-top:4px;font-size:11px;color:var(--muted)}
+.task-table tbody tr:hover{background:#fbfdfb}
+.task-name{font-weight:700;text-align:left;background:none;border:0;padding:0;color:var(--ink)}
+.task-name:hover{color:var(--green);text-decoration:underline;text-underline-offset:3px}
+.task-status{display:inline-flex;gap:6px;align-items:center;white-space:nowrap;padding:4px 8px;border-radius:7px;font-size:11px;font-weight:600;background:#f0f3f1;color:#64736b}
+.task-status:before{content:"";height:6px;width:6px;border-radius:50%;background:currentColor}
+.task-status.todo{background:#fff0db;color:#935414}
+.task-status.running{background:#eaf1fc;color:#315da6}
+.task-status.completed{background:#e7f4e9;color:var(--green)}
+.task-operation{border:0;background:transparent;color:var(--green);font-size:12px;font-weight:700;padding:6px 0}
+.task-operation:hover{text-decoration:underline;text-underline-offset:3px}
+.task-empty{text-align:center;padding:52px 18px;color:var(--muted)}
+.task-empty strong{color:var(--ink);display:block;margin-bottom:7px}
+.task-empty button{margin-top:16px}
+.task-help{margin:18px 2px;color:var(--muted);font-size:12px}
+.task-home-link{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.sidebar .task-home-link{width:100%;margin-bottom:24px;text-align:left;background:#fff}
+.task-dialog{border:1px solid var(--line);border-radius:18px;padding:0;width:min(620px,calc(100% - 32px));max-height:88vh;color:var(--ink);box-shadow:0 24px 80px #102b2040}
+.task-dialog::backdrop{background:#0c2e2370}
+.task-dialog-content{padding:25px}
+.task-dialog-head{display:flex;align-items:flex-start;justify-content:space-between;gap:18px}
+.task-dialog-head h2{margin-top:10px}
+.task-dialog-head .btn{flex:none;padding:6px 10px}
+.task-dialog-facts{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:22px 0}
+.task-dialog-facts dt{color:var(--muted);font-size:12px}
+.task-dialog-facts dd{margin:4px 0 0;font-size:13px}
+.task-next{padding:14px 16px;background:#f0f7f1;border-radius:10px;font-size:13px;margin-bottom:23px}
+.task-next strong{display:block;margin-bottom:5px}
+.task-history{list-style:none;margin:14px 0 22px;padding:0 0 0 15px;border-left:2px solid var(--line)}
+.task-history li{position:relative;padding:0 0 18px 8px;font-size:13px}
+.task-history li:last-child{padding-bottom:0}
+.task-history li:before{content:"";position:absolute;left:-20px;top:6px;width:8px;height:8px;border-radius:50%;background:#77a18a;border:2px solid #fff}
+.task-history time{display:block;font-size:11px;color:var(--muted);margin-bottom:4px}
+.task-dialog-footer{display:flex;justify-content:flex-end;gap:9px;border-top:1px solid var(--line);padding-top:17px}
+button:focus-visible,input:focus-visible{outline:3px solid #689bca;outline-offset:3px}
+.switcher[hidden],.task-table[hidden]{display:none}
+.variant:not(#home) .topbar .task-home-link{display:inline-flex}
+@media(max-width:1100px){.task-toolbar{flex-wrap:wrap;padding-bottom:13px;gap:0}.task-search{width:100%}.task-search input{width:100%}.task-table th,.task-table td{padding:15px 10px}.task-page{padding:0 22px 36px}}
+@media(max-width:720px){
+ .prototype-note{position:static;display:table;transform:none;margin:10px auto;font-size:10px;box-shadow:none}
+ .task-page{padding:0 15px 30px}
+ .task-page .topbar{height:auto;min-height:62px;gap:10px;flex-wrap:wrap;padding:12px 0}
+ .task-page .brand{font-size:14px;gap:8px}
+ .task-account{font-size:11px;gap:6px}
+ .task-account .user-dot{width:26px;height:26px}
+ .task-account .account-label{display:none}
+ .task-heading{margin:25px 0 20px}
+ .task-heading h1{font-size:27px}
+ .task-heading p{font-size:12px}
+ .task-metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:18px}
+ .task-metric{padding:13px 16px;font-size:12px}
+ .task-metric b{font-size:25px}
+ .task-toolbar{padding:0 13px 13px}
+ .task-tabs{width:100%;justify-content:space-between;gap:8px}
+ .task-tab{font-size:12px;padding:15px 0 12px}
+ .task-search{margin-top:10px}
+ .task-summary{padding:10px 13px;font-size:11px}
+ .task-table,.task-table tbody,.task-table td{display:block}
+ .task-table thead{display:none}
+ .task-table tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:9px;padding:17px 14px;border-top:1px solid var(--line)}
+ .task-table tr:first-child{border-top:0}
+ .task-table tbody td{border:0;padding:0;width:auto}
+ .task-table td:first-child{padding:0;width:auto}
+ .task-table td:nth-child(2){text-align:right}
+ .task-table td:nth-child(3){grid-column:1/-1}
+ .task-table td:nth-child(4){font-size:11px;color:var(--muted);align-self:center}
+ .task-table td:last-child{padding:0}
+ .task-operation{padding:4px 0}
+ .task-dialog-content{padding:19px}
+ .task-dialog-head h2{font-size:19px}
+ .task-dialog-facts{gap:11px}
+ .variant:not(#home) .topbar{margin-left:-15px!important;margin-right:-15px!important;padding-left:15px!important;padding-right:15px!important;gap:8px}
+ .variant:not(#home) .topbar .brand{font-size:12px;gap:6px}
+ .variant:not(#home) .topbar .task-home-link{font-size:11px;padding:7px}
+ .sidebar .task-home-link{width:auto;margin-bottom:13px}
+ .switcher{bottom:10px}
+}
+</style>
+</head>
+<body>
+<div class="prototype-note">V1 产品原型 · 静态演示 · 不连接真实服务</div>
+<div id="home" class="variant active">
+ <div class="task-page">
+  <header class="topbar">
+   <div class="brand"><div class="brand-mark">V1</div>京东新品视觉智能体</div>
+   <div class="task-account"><span class="account-label">演示账号</span><div class="user-dot">我</div><strong>店铺负责人</strong></div>
+  </header>
+  <main>
+   <div class="task-heading"><div><div class="eyebrow">个人工作台</div><h1>我的任务</h1><p>查看我的全部任务，继续处理待办，回看历史记录。</p></div><a class="btn primary generation-entry" href="http://127.0.0.1:8765/generation">模型生图工作台</a></div>
+   <div class="task-metrics" aria-label="任务统计">
+    <button class="task-metric" data-filter="all" aria-pressed="true">全部任务<b data-count="all">0</b></button>
+    <button class="task-metric" data-filter="todo" aria-pressed="false">待我处理<b data-count="todo">0</b></button>
+    <button class="task-metric" data-filter="running" aria-pressed="false">进行中<b data-count="running">0</b></button>
+    <button class="task-metric" data-filter="history" aria-pressed="false">历史记录<b data-count="history">0</b></button>
+   </div>
+   <section class="card task-board" aria-label="我的任务列表">
+    <div class="task-toolbar">
+     <div class="task-tabs" aria-label="筛选任务">
+      <button class="task-tab" data-filter="all" aria-pressed="true">全部任务</button>
+      <button class="task-tab" data-filter="todo" aria-pressed="false">待我处理</button>
+      <button class="task-tab" data-filter="running" aria-pressed="false">进行中</button>
+      <button class="task-tab" data-filter="history" aria-pressed="false">历史记录</button>
+     </div>
+     <label class="task-search" for="taskSearch">搜索<input id="taskSearch" type="search" placeholder="搜索任务名称或编号" autocomplete="off"></label>
+    </div>
+    <div id="taskSummary" class="task-summary" role="status" aria-live="polite"></div>
+    <table class="task-table">
+     <thead><tr><th scope="col">任务 / 商品项目</th><th scope="col">状态</th><th scope="col">下一步</th><th scope="col">最近更新</th><th scope="col">操作</th></tr></thead>
+     <tbody id="taskRows"></tbody>
+    </table>
+    <div id="taskEmpty" class="task-empty" hidden><strong>没有匹配的任务</strong><span>试试其他名称或筛选条件。</span><br><button id="resetTasks" class="btn">查看全部任务</button></div>
+   </section>
+   <p class="task-help">演示数据 · 列表包含当前账号创建或参与的任务。历史记录保留已完成、已取消任务及其操作时间线。</p>
+  </main>
+ </div>
+</div>
+<dialog id="taskDetail" class="task-dialog" aria-labelledby="taskDetailTitle">
+ <div class="task-dialog-content">
+  <div class="task-dialog-head"><div><span id="taskDetailStatus" class="task-status"></span><h2 id="taskDetailTitle"></h2></div><button id="closeTaskDetail" class="btn" aria-label="关闭任务详情">关闭</button></div>
+  <dl class="task-dialog-facts"><div><dt>任务编号</dt><dd id="taskDetailId"></dd></div><div><dt>当前阶段</dt><dd id="taskDetailStage"></dd></div><div><dt>当前处理人</dt><dd id="taskDetailAssignee"></dd></div><div><dt>创建时间</dt><dd id="taskDetailCreated"></dd></div></dl>
+  <div class="task-next"><strong id="taskDetailNextLabel">下一步</strong><span id="taskDetailNext"></span></div>
+  <h3>任务历史</h3><ol id="taskDetailHistory" class="task-history"></ol>
+  <div class="task-dialog-footer"><button id="backToTasks" class="btn">返回任务列表</button><button id="openTaskProject" class="btn primary" hidden>进入项目</button></div>
+ </div>
+</dialog>
+<div id="a" class="variant">
+ <div class="layout-a"><aside class="sidebar"><div class="eyebrow">V1 新品项目</div><div class="project-mini"><span class="pill"><span class="dot"></span>进行中</span><strong>抽纸盒 · 京东新品</strong><span class="muted">1 尺寸 × 3 颜色</span></div><div class="nav-list"><button class="active" data-project-step="input" aria-controls="projectInput" aria-current="step">资料输入</button><button data-project-step="shoot" aria-controls="projectShoot">补拍指导</button><button data-project-step="facts" aria-controls="projectFacts">商品事实</button><button data-project-step="creative" aria-controls="projectCreative">创意样稿</button><button data-project-step="batch" aria-controls="projectBatch">批量制作</button><button data-project-step="review" aria-controls="projectReview">质量审核</button><button data-project-step="delivery" aria-controls="projectDelivery">素材交付</button></div></aside><main class="main-a"><div class="topbar" style="margin:-34px -66px 30px;padding-left:66px;padding-right:66px"><div class="brand"><div class="brand-mark">V1</div>京东新品视觉智能体</div><div class="top-actions"><button class="btn">帮助</button><div class="user-dot">我</div></div></div><div class="head-row"><div><div class="eyebrow">京东 · 家居百货</div><h1>抽纸盒新品项目</h1><p class="muted">从商品事实到可发布素材包</p></div><div class="head-actions"><button id="saveProject" class="btn">保存草稿</button><button id="projectNext" class="btn primary" data-project-step="shoot" aria-controls="projectShoot">下一步 · 补拍指导</button></div></div><div class="stepper"><div class="step current"><div class="step-index">1</div>资料输入</div><div class="step"><div class="step-index">2</div>补拍指导</div><div class="step"><div class="step-index">3</div>商品事实</div><div class="step"><div class="step-index">4</div>创意样稿</div><div class="step"><div class="step-index">5</div>批量制作</div><div class="step"><div class="step-index">6</div>质量审核</div><div class="step"><div class="step-index">7</div>素材交付</div></div><div id="projectInput" class="content-a" data-project-panel="input"><section class="card panel"><div class="panel-head"><div><h2 id="projectInputTitle" tabindex="-1">资料输入</h2><p class="muted">先把商品、SKU 和品牌规范放进同一个项目。</p></div><span class="pill">首测范围</span></div><div class="upload-zone"><div class="upload-icon">＋</div><h3>上传商品资料</h3><p class="muted">照片、实拍视频、参数表、Logo 和品牌规范</p><button class="btn primary" data-toast="演示资料已添加">添加演示资料</button></div><table class="sku-table"><thead><tr><th>SKU</th><th>颜色</th><th>尺寸</th><th>证据</th><th>状态</th></tr></thead><tbody><tr><td>TB-01-W</td><td>奶白</td><td>主推尺寸</td><td>正面、侧面、顶部</td><td class="status-ok">已齐</td></tr><tr><td>TB-01-G</td><td>雾灰</td><td>主推尺寸</td><td>正面、侧面</td><td class="status-warn">缺顶部</td></tr><tr><td>TB-01-S</td><td>鼠尾草绿</td><td>主推尺寸</td><td>正面</td><td class="status-warn">需补拍</td></tr></tbody></table>
+      <div class="project-stage-actions">
+       <p>先整理现有资料，下一步查看缺失证据和补拍要求。</p>
+       <button id="organizeMaterials" class="btn primary" data-project-step="shoot" aria-controls="projectShoot">整理资料并查看补拍指导 →</button>
+      </div>
+     </section><aside><div class="card side-card"><h3>项目状态</h3><div class="fact"><b>完成度</b><span>12%</span></div><div class="fact"><b>当前负责人</b><span>店铺负责人</span></div><div class="fact"><b>素材私有</b><span class="status-ok">已开启</span></div></div><div class="card side-card"><h3>V1 验收线</h3><div class="checklist"><div class="check"><span class="check-icon">✓</span><span>商品事实 100% 准确</span></div><div class="check"><span class="check-icon">✓</span><span>图片类素材分别 90% 可发布</span></div><div class="check"><span class="check-icon">!</span><span>视频关键动作有真实证据</span></div></div></div></aside></div>
+    <div id="projectShoot" class="content-a" data-project-panel="shoot" hidden>
+     <section class="card panel">
+      <div class="panel-head"><div><h2 id="projectShootTitle" tabindex="-1">补拍指导</h2><p class="muted">按清单准备照片、参数依据和真实功能镜头。</p></div><span id="shootStatus" class="pill gold">待补充</span></div>
+      <div class="workflow-shot"><b>雾灰顶部、鼠尾草绿侧面与顶部</b><p>纯色背景、自然散射光。完整拍入出纸口、边角和盒体，三色使用同一拍摄距离。</p><small>用于核对外观、颜色和 SKU 对应关系。</small></div>
+      <div class="workflow-shot"><b>实测尺寸与材质记录</b><p>拍清长、宽、高及量具读数，附供应商材质说明和实物核对记录。</p><small>资料冲突时，由负责人确定采用的版本。</small></div>
+      <div class="workflow-shot"><b>抽纸、换纸与开合实拍</b><p>固定机位，完整记录手部操作和盒体运动。抽纸与换纸分别保留连续镜头。</p><small>正式功能镜头采用真实拍摄。稳定性卖点仍需单独验证。</small></div>
+      <div class="workflow-confirm"><p class="workflow-hint">此处以示例记录模拟补拍资料添加和检查。</p><button id="addShootEvidence" class="btn primary">添加演示补拍资料</button><p id="shootEvidenceStatus" role="status" class="workflow-hint"></p></div>
+      <div class="project-stage-actions"><button class="btn" data-project-step="input" aria-controls="projectInput">← 上一步 · 资料输入</button><button id="recheckEvidence" class="btn primary" disabled>检查资料并进入商品事实 →</button></div>
+     </section>
+     <aside><div class="card side-card"><h3>准备完成后</h3><p>检查补拍资料后进入第 3 步商品事实，逐项核对来源和文案。负责人确认后进入第 4 步创意样稿。</p></div><div class="card side-card"><h3>首测商品</h3><p>抽纸盒 · 1 尺寸 × 3 颜色</p><p class="workflow-hint">颜色、参数和记录均为原型示例。</p></div></aside>
+    </div>
+    <div id="projectFacts" class="content-a" data-project-panel="facts" hidden>
+     <section class="card panel" aria-labelledby="projectFactsTitle">
+      <div class="panel-head">
+       <div><h2 id="projectFactsTitle" tabindex="-1">商品事实</h2><p class="muted">对照资料核对商品信息，待验证内容保留来源和缺口。</p></div>
+       <span id="factsStatus" class="pill gold">待核对</span>
+      </div>
+      <div id="factsNotice" class="project-facts-notice" role="status">已整理当前演示资料。尺寸、材质和功能仍需补充依据。</div>
+      <p class="project-table-hint">商品信息及其来源</p>
+      <div class="project-table-scroll" role="region" aria-label="商品事实与来源，可横向滚动" tabindex="0">
+       <table class="project-facts-table">
+        <thead><tr><th scope="col">事项</th><th scope="col">当前内容</th><th scope="col">依据 / 缺口</th><th scope="col">状态</th></tr></thead>
+        <tbody>
+         <tr><th scope="row">颜色与 SKU</th><td>奶白 · TB-01-W<br>雾灰 · TB-01-G<br>鼠尾草绿 · TB-01-S</td><td>当前 SKU 台账、示例照片<br><small>需逐色核对文件对应关系</small></td><td><span class="pill gold">待核对</span></td></tr>
+         <tr><th scope="row">商品尺寸</th><td>主推尺寸，长宽高待填写</td><td>待上传实测尺寸记录</td><td><span class="pill gold">待补充</span></td></tr>
+         <tr><th scope="row">商品材质</th><td>待负责人核对</td><td>待上传供应商说明和实物核对记录</td><td><span class="pill gold">待补充</span></td></tr>
+         <tr><th scope="row">抽纸稳定性</th><td>“单手抽纸不移位”待验证</td><td>缺少真实抽纸演示视频<br><small>待验证内容暂不进入正式文案</small></td><td><span class="pill gold">待验证</span></td></tr>
+        </tbody>
+       </table>
+      </div>
+      <div class="workflow-confirm">
+       <label><input id="factsAcknowledged" type="checkbox">我已核对示例 SKU、参数、来源和文案，并排除待验证的稳定性卖点。</label>
+       <p id="factsApprovalHint" class="workflow-hint">核对商品事实和文案后，勾选确认项进入创意样稿。</p>
+      </div>
+      <div class="project-stage-actions">
+       <button class="btn" data-project-step="shoot" aria-controls="projectShoot">← 上一步 · 补拍指导</button>
+       <button id="confirmFacts" class="btn primary" disabled>确认商品事实与文案，进入创意样稿 →</button>
+      </div>
+     </section>
+     <aside>
+      <div class="card side-card">
+       <h3>待补充证据</h3>
+       <ul id="factsEvidenceList" class="project-evidence-list">
+        <li><strong>雾灰 · 顶部照片</strong><span>核对出纸口和顶部结构</span></li>
+        <li><strong>鼠尾草绿 · 侧面、顶部照片</strong><span>补齐该颜色的外观依据</span></li>
+        <li><strong>实测尺寸、材质说明</strong><span>补充参数依据，供负责人核对</span></li>
+        <li><strong>真实抽纸演示视频</strong><span>用于验证抽纸动作和盒体稳定性</span></li>
+       </ul>
+       <button id="factsBackToShoot" class="btn" data-project-step="shoot" aria-controls="projectShoot">查看补拍资料</button>
+      </div>
+      <div class="card side-card"><h3>确认文案</h3><p>抽纸盒，提供奶白、雾灰、鼠尾草绿三色。尺寸与材质以当前演示记录为准。</p><p class="workflow-hint">“单手抽纸不移位”保留为待验证信息。</p></div>
+     </aside>
+    </div>
+    <div id="projectCreative" class="content-a" data-project-panel="creative" hidden>
+     <section class="card panel">
+      <div class="panel-head"><div><h2 id="projectCreativeTitle" tabindex="-1">创意样稿</h2><p class="muted">选择方向，核对样稿、主图清单和视频分镜。</p></div><span id="creativeStatus" class="pill gold">待确认</span></div>
+      <p class="workflow-hint"><a class="generation-entry" href="http://127.0.0.1:8765/generation">选择模型，生成真实图片或编辑参考图 →</a></p>
+      <div class="workflow-directions" aria-label="选择视觉方向">
+       <button class="workflow-direction" data-direction="cream" aria-pressed="true"><span class="workflow-preview cream"><span class="workflow-product"></span></span><strong>原木奶油风</strong><small>暖色家居 · 木质台面 · 日常收纳</small></button>
+       <button class="workflow-direction" data-direction="minimal" aria-pressed="false"><span class="workflow-preview minimal"><span class="workflow-product"></span></span><strong>现代极简风</strong><small>清爽留白 · 几何构图 · 产品优先</small></button>
+       <button class="workflow-direction" data-direction="detail" aria-pressed="false"><span class="workflow-preview detail"><span class="workflow-product"></span></span><strong>品质细节风</strong><small>近景构图 · 结构细节 · 材质层次</small></button>
+      </div>
+      <p id="selectedDirectionSummary" class="workflow-hint"></p>
+      <h3>主图清单</h3><p class="workflow-copy">首图、白底图、家居场景图、事实卖点图、结构细节图、参数图，共 6 张。另制作 3 张 SKU 图、详情页、视频、封面及上架文案。</p>
+      <h3>视频分镜</h3>
+      <ol class="workflow-storyboard"><li><b>0–3 秒 · 环境开场</b><span>家居台面与商品外观，环境可使用生成氛围镜头。</span></li><li><b>3–10 秒 · 抽纸演示</b><span>采用真实抽纸片段，完整保留盒体运动。</span></li><li><b>10–18 秒 · 换纸与收尾</b><span>真实换纸、开合镜头，最后展示三色 SKU 与已确认文案。</span></li></ol>
+      <div class="workflow-confirm"><label><input id="creativeAcknowledged" type="checkbox">我已核对当前方向、主图清单、样稿示意与实拍分镜。</label><p class="workflow-hint">预览为布局示意。修改方向后，需重新确认样稿及后续制作任务。</p></div>
+      <div class="project-stage-actions"><button class="btn" data-project-step="facts">← 返回商品事实</button><button id="confirmCreative" class="btn primary" disabled>确认样稿与分镜，查看批量任务 →</button></div>
+     </section>
+     <aside><div class="card side-card"><h3>当前依据</h3><p>已确认商品事实与文案 · 演示版本 1</p><p class="workflow-hint">功能展示采用补拍清单中的真实镜头类型。</p></div><div class="card side-card"><h3>修改轮次</h3><p>样稿确认后最多两轮自然语言修改，可在质量审核页提交。</p></div></aside>
+    </div>
+    <div id="projectBatch" class="content-a" data-project-panel="batch" hidden>
+     <section class="card panel">
+      <div class="panel-head"><div><h2 id="projectBatchTitle" tabindex="-1">批量制作</h2><p class="muted">核对本次任务、费用、耗时及服务后开始演示制作。</p></div><span id="batchStatus" class="pill gold">待确认</span></div>
+      <div class="workflow-estimates"><div><span>预计费用</span><b>¥18.60</b><small>原型示例金额</small></div><div><span>预计耗时</span><b>20 分钟</b><small>原型示例耗时</small></div><div><span>交付项</span><b>13 项</b><small>图片、视频与文案</small></div></div>
+      <dl class="workflow-facts"><div><dt>视觉方向</dt><dd id="batchDirection"></dd></div><div><dt>素材范围</dt><dd>主图 6 张、SKU 图 3 张、详情页 1 份、视频 1 条、封面 1 张、文案 1 份</dd></div><div><dt>计划服务</dt><dd>火山方舟图片与氛围视频模型，具体模型和服务条款待核验。功能视频使用实拍剪辑。</dd></div><div><dt>外发范围</dt><dd>负责人批准范围内的最少必要素材，按任务记录来源、用途和费用。</dd></div></dl>
+      <div id="batchConsent" class="workflow-confirm"><label><input id="budgetAcknowledged" type="checkbox">已核对本次演示素材范围、预计费用和耗时。</label><label><input id="serviceAcknowledged" type="checkbox">模拟确认本次服务和素材范围，正式接入前核验模型、商用及数据条款。</label></div>
+      <div id="batchProgressBox" class="workflow-progress" hidden><div class="workflow-progress-label"><strong id="batchProgressLabel"></strong><span id="batchProgressValue"></span></div><progress id="batchProgress" max="100" value="0">0%</progress><p class="workflow-hint">进度为本地模拟，约 5 秒完成。刷新后可继续查看。</p></div>
+      <p id="batchHint" class="workflow-hint" role="status">确认后开始本地模拟制作。</p>
+      <div class="project-stage-actions"><button class="btn" data-project-step="creative">← 返回创意样稿</button><button id="startBatch" class="btn primary" disabled>确认并开始演示制作</button><button id="goToReview" class="btn primary" data-project-step="review" hidden>制作完成，去审核 →</button></div>
+     </section>
+     <aside><div class="card side-card"><h3>制作状态</h3><ul id="batchJobs" class="project-evidence-list"></ul></div><div class="card side-card"><h3>进度保存</h3><p id="workflowStorageHint" class="workflow-hint">任务状态保存在当前浏览器，返回“我的任务”可继续处理。</p></div></aside>
+    </div>
+    <div id="projectReview" class="content-a" data-project-panel="review" hidden>
+     <section class="card panel">
+      <div class="panel-head"><div><h2 id="projectReviewTitle" tabindex="-1">质量审核</h2><p class="muted">查看素材示意和检查项，逐项记录负责人验收结果。</p></div><span id="reviewCount" class="pill gold">0 / 13 已通过</span></div>
+      <div id="reviewItems" class="workflow-review-list"></div>
+      <div class="workflow-confirm"><label><input id="finalAcknowledged" type="checkbox">我已核对本版全部成品及文案，确认作为本次交付版本。</label><p id="reviewHint" class="workflow-hint" role="status"></p></div>
+      <div class="project-stage-actions"><button class="btn" data-project-step="batch">← 返回制作记录</button><button id="approveFinal" class="btn primary" disabled>确认最终成品，进入素材交付 →</button></div>
+     </section>
+     <aside>
+      <div class="card side-card"><h3>自然语言修改</h3><p id="revisionCount" class="workflow-hint"></p><label class="workflow-field">修改对象<select id="revisionTarget"></select></label><label class="workflow-field">修改要求<textarea id="revisionNote" rows="4" placeholder="例如：场景图增加右侧留白，保留商品颜色和结构。"></textarea></label><button id="submitRevision" class="btn primary">提交演示修改</button><p id="revisionHint" class="workflow-hint" role="status"></p></div>
+      <div class="card side-card"><h3>验收要求</h3><p>商品事实、文案与 SKU 对应准确。图片按用途检查，视频单独核对真实动作和来源。</p><p class="workflow-hint">可点击每项“查看示意”核对演示内容与检查范围。</p></div>
+     </aside>
+    </div>
+    <div id="projectDelivery" class="content-a" data-project-panel="delivery" hidden>
+     <section class="card panel">
+      <div class="panel-head"><div><h2 id="projectDeliveryTitle" tabindex="-1">素材交付</h2><p class="muted">当前版本已获负责人确认，按用途和 SKU 整理交付记录。</p></div><span class="pill">已确认成品</span></div>
+      <div id="deliverySummary" class="workflow-delivery-summary"></div>
+      <h3>交付目录</h3><ul class="workflow-package"><li><b>01 主图</b><span>首图、白底、场景、卖点、细节、参数 · 6 项</span></li><li><b>02 SKU</b><span>奶白、雾灰、鼠尾草绿 · 3 项</span></li><li><b>03 详情页</b><span>商品说明、规格与结构 · 1 份</span></li><li><b>04 视频</b><span>商品展示视频记录、封面 · 2 项</span></li><li><b>05 文案与记录</b><span>上架文案、来源、费用、审批和生成标识记录</span></li></ul>
+      <p class="workflow-hint">演示 ZIP 包包含素材说明文本、上架示例文案和任务记录，媒体文件由正式制作阶段提供。</p>
+      <div class="project-stage-actions"><button class="btn" data-project-step="review">← 返回质量审核</button><button id="exportPackage" class="btn primary">导出演示素材包（ZIP）</button></div>
+      <p id="exportHint" class="workflow-hint" role="status"></p>
+     </section>
+     <aside><div class="card side-card"><h3>上架文案</h3><p><b>抽纸盒 · 三色家居收纳</b></p><p id="deliveryCopy" class="workflow-copy"></p><p class="workflow-hint">演示文案以本次已确认的示例事实为依据。</p></div><div class="card side-card"><h3>运营发布</h3><p>交付后由运营核对京东类目要求，手动发布。</p><button id="deliveryHome" class="btn">返回我的任务</button></div></aside>
+    </div>
+</main></div>
+</div>
+<div id="b" class="variant"><div class="layout-b"><div class="topbar" style="margin:-28px -28px 28px"><div class="brand"><div class="brand-mark">V1</div>京东新品视觉智能体</div><div class="top-actions"><button class="btn">保存项目</button><div class="user-dot">我</div></div></div><div class="chat-head"><div><div class="eyebrow">对话编排台 · V1</div><h1>和智能体一起做新品</h1><p class="muted">每次确认都会留下可追溯的项目状态。</p></div><button class="btn primary" data-toast="项目摘要已导出">导出摘要</button></div><div class="chat-grid"><section class="card chat-panel"><div class="chat-title"><div class="agent-avatar">AI</div><div><h2>抽纸盒新品项目</h2><span class="muted">事实确认阶段 · 1 尺寸 × 3 颜色</span></div></div><div class="messages"><div class="bubble ai"><small>智能体</small>我已读取 3 种颜色的商品资料。当前有 2 个事实需要你确认：材质和“单手抽纸不移位”是否真实。</div><div class="bubble user"><small>你</small>材质按实物测量记录，抽纸不移位先不要写进卖点。</div><div class="bubble ai"><small>智能体</small>收到。我会把“单手抽纸不移位”标为待验证，不进入正式文案。雾灰色缺少顶部照片，建议先补拍。</div><div class="bubble ai"><small>下一步建议</small><b>确认事实 → 补拍 3 项 → 生成 3 个视觉方向</b></div></div><div class="composer"><input placeholder="告诉智能体下一步怎么做，例如：生成补拍清单"><button class="btn primary" data-toast="指令已发送">发送</button></div></section><section class="card artifact-panel"><div class="artifact-tabs"><button class="active">创意方向</button><button>事实账本</button><button>补拍清单</button></div><div class="panel-head"><div><h2>请选择一个方向</h2><p class="muted">选择后才会生成正式批量任务。</p></div><span class="pill gold">待确认</span></div><div class="direction-grid"><div class="direction selected"><div class="mock-image"></div><strong>原木奶油风</strong><span>家居美学 · 温暖自然</span></div><div class="direction"><div class="mock-image" style="background:linear-gradient(135deg,#dfe6e8,#fff,#9da8ab)"></div><strong>现代极简风</strong><span>实用功能 · 清爽克制</span></div><div class="direction"><div class="mock-image" style="background:linear-gradient(135deg,#d4c4ad,#fff,#555)"></div><strong>品质细节风</strong><span>材质工艺 · 精致特写</span></div></div><div class="approval"><span>选择方向后生成主图清单和视频分镜</span><button class="btn primary" data-toast="样稿确认节点已触发">确认样稿</button></div></section></div></div></div>
+<div id="c" class="variant"><div class="layout-c"><div class="topbar" style="margin:-29px -29px 28px"><div class="brand"><div class="brand-mark">V1</div>京东新品视觉智能体</div><div class="top-actions"><button class="btn">返回创意方案</button><div class="user-dot">我</div></div></div><div class="c-head"><div><div class="eyebrow">审校交付台 · V1</div><h1>抽纸盒 · 素材质量控制</h1><p class="muted">把生成结果逐项验收后，再交给运营发布。</p></div><div class="head-actions"><button class="btn">保存审校</button><button class="btn primary" data-toast="素材包已进入打包队列">打包交付</button></div></div><div class="c-grid"><aside class="card control-panel"><span class="pill" style="background:#2b6a55;color:#d9f47e">首测项目</span><h2 style="color:#fff;margin-top:16px">1 尺寸 × 3 颜色</h2><p class="muted">当前状态：质量审核</p><div class="progress-ring"><span>62%</span></div><div class="control-nav"><button class="active">全部素材 <span style="float:right">9</span></button><button>主图组 <span style="float:right">6</span></button><button>SKU 图 <span style="float:right">3</span></button><button>详情页 <span style="float:right">1</span></button><button>视频 <span style="float:right">1</span></button></div><button class="btn" style="width:100%;background:#d9f47e;color:#103f34;border:0" data-toast="审核规则已打开">查看审核规则</button></aside><section class="card review-panel"><div class="panel-head"><div><h2>生成素材</h2><p class="muted">点击素材查看来源和检查项。</p></div><span class="pill gold">2 项待处理</span></div><div class="asset-grid"><div class="asset"><div class="asset-visual"></div><div class="asset-info"><strong>01 · 白底主图</strong><span class="status-ok">检查通过</span></div></div><div class="asset"><div class="asset-visual"></div><div class="asset-info"><strong>02 · 客厅场景图</strong><span class="status-ok">检查通过</span></div></div><div class="asset"><div class="asset-visual"></div><div class="asset-info"><strong>03 · 事实卖点图</strong><span class="status-warn">参数待确认</span></div></div><div class="asset"><div class="asset-visual"></div><div class="asset-info"><strong>04 · 结构细节图</strong><span class="status-ok">检查通过</span></div></div><div class="asset"><div class="asset-visual"></div><div class="asset-info"><strong>05 · SKU 三色图</strong><span class="status-ok">检查通过</span></div></div><div class="asset"><div class="asset-visual video"></div><div class="asset-info"><strong>06 · 商品展示视频</strong><span class="status-warn">动作待审核</span></div></div></div><div class="composer" style="margin-top:17px"><input placeholder="例如：参数图改用已确认的实测尺寸"><button class="btn primary" data-toast="审核修改已提交">提交修改</button></div></section><aside class="card delivery-panel"><h2>交付检查</h2><p class="muted">确认全部通过后导出。</p><div class="review-item"><span class="check-icon">✓</span><p><b>商品事实</b><small>颜色、尺寸、Logo</small></p></div><div class="review-item"><span class="check-icon">✓</span><p><b>品牌规范</b><small>字体、配色、留白</small></p></div><div class="review-item"><span class="check-icon">!</span><p><b>视频功能</b><small>抽纸动作需要复核</small></p></div><div class="export-box"><b>素材包</b><div class="metric"><span>预计大小</span><b>86 MB</b></div><div class="metric"><span>生成标识</span><b>已保留</b></div><button class="btn primary" style="width:100%;margin-top:12px" data-toast="素材包已导出">导出素材包</button></div><button class="btn" style="width:100%" data-toast="上架文案已打开">查看上架文案</button></aside></div></div></div>
+<div class="switcher"><button id="prev">‹</button><div class="switch-label" id="switchLabel"><b>A</b> · 流程工作台</div><button id="next">›</button></div><div id="toast" class="toast"></div>
+<dialog id="generationConnection" class="workflow-preview-dialog" aria-labelledby="generationConnectionTitle" aria-describedby="generationConnectionStatus">
+ <header><h2 id="generationConnectionTitle">启动本机生图服务</h2><button id="closeGenerationConnection" class="btn">关闭</button></header>
+ <p id="generationConnectionStatus" role="status" aria-live="polite">正在检查生图服务。</p>
+ <ol class="generation-start-steps">
+  <li>在项目文件夹中双击 <strong>ops\启动生图工作台.cmd</strong>。</li>
+  <li>等待启动窗口显示服务地址。工作台会自动打开，使用期间保持启动窗口运行。</li>
+  <li>也可返回本页，点击“重新检测并打开”。</li>
+ </ol>
+ <code id="generationLauncherPath" class="generation-start-path"></code>
+ <p class="workflow-hint">原型通过本机服务调用模型。浏览器需要先连接到服务，才能打开真实生图工作台。</p>
+ <div class="generation-connection-actions"><button id="copyGenerationLauncher" class="btn">复制启动文件路径</button><button id="retryGenerationConnection" class="btn primary">重新检测并打开</button></div>
+</dialog>
+<dialog id="assetPreview" class="workflow-preview-dialog" aria-labelledby="assetPreviewTitle">
+ <header><h2 id="assetPreviewTitle"></h2><button id="closeAssetPreview" class="btn">关闭</button></header>
+ <div id="assetPreviewVisual" class="workflow-preview"><span class="workflow-product"></span></div>
+ <p id="assetPreviewScope"></p><pre id="assetPreviewContent"></pre><p class="workflow-hint">演示内容使用示意布局和样例记录。</p>
+</dialog>
+<script>
+const order = ['a', 'b', 'c'];
+const names = {a: '流程工作台', b: '对话编排台', c: '审校交付台'};
+const filterNames = {all: '全部任务', todo: '待我处理', running: '进行中', history: '历史记录'};
+const currentUser = {id: 'owner-demo', name: '店铺负责人'};
+const toast = document.getElementById('toast');
+const taskDialog = document.getElementById('taskDetail');
+
+// 演示任务由页面提供，当前项目进度保存在本机浏览器。
+const tasks = [
+  {
+    id: 'JD-20261221-001', name: '抽纸盒新品项目', category: '家居百货 · 1 尺寸 × 3 颜色',
+    createdBy: 'owner-demo', members: ['owner-demo', 'operator-demo'], assignee: '店铺负责人',
+    group: 'todo', status: '待补充资料', stage: '资料输入',
+    next: '补充雾灰顶部、鼠尾草绿侧面和顶部实拍。',
+    created: '2026-12-21 09:00', updated: '2026-12-21 14:20', view: 'a',
+    history: [
+      ['2026-12-21 14:20', '智能体检查资料，列出三项补拍需求。'],
+      ['2026-12-21 10:10', '店铺负责人添加三色 SKU 台账和商品照片。'],
+      ['2026-12-21 09:00', '店铺负责人创建抽纸盒新品项目。']
+    ]
+  },
+  {
+    id: 'JD-20261220-002', name: '桌面收纳盒新品项目', category: '家居百货 · 2 种颜色',
+    createdBy: 'operator-demo', members: ['owner-demo', 'operator-demo'], assignee: '店铺负责人',
+    group: 'todo', status: '待确认样稿', stage: '创意样稿',
+    next: '比较两个视觉方向，核对代表样稿与视频分镜，给出确认意见。',
+    created: '2026-12-20 09:30', updated: '2026-12-21 13:40',
+    history: [
+      ['2026-12-21 13:40', '运营成员提交两个视觉方向，等待负责人确认。'],
+      ['2026-12-20 16:20', '店铺负责人确认商品事实和文案。'],
+      ['2026-12-20 09:30', '运营成员创建项目并邀请店铺负责人参与。']
+    ]
+  },
+  {
+    id: 'JD-20261218-003', name: '陶瓷皂液器新品项目', category: '家居百货 · 1 款',
+    createdBy: 'owner-demo', members: ['owner-demo'], assignee: '店铺负责人',
+    group: 'todo', status: '待验收成品', stage: '质量审核',
+    next: '检查泵头颜色、Logo 和实拍功能镜头，提交最终验收意见。',
+    created: '2026-12-18 10:00', updated: '2026-12-21 11:15',
+    history: [
+      ['2026-12-21 11:15', '自动检查完成，提交负责人进行成品验收。'],
+      ['2026-12-20 15:00', '店铺负责人确认预计费用、耗时与生成服务。'],
+      ['2026-12-19 16:30', '店铺负责人确认样稿和分镜。'],
+      ['2026-12-18 10:00', '店铺负责人创建项目。']
+    ]
+  },
+  {
+    id: 'JD-20261219-004', name: '厨房调味架新品项目', category: '厨房收纳 · 1 款',
+    createdBy: 'owner-demo', members: ['owner-demo', 'operator-demo'], assignee: '智能体',
+    group: 'running', status: '制作中', stage: '批量制作',
+    next: '智能体正在制作已确认的图片。完成后将提交负责人审核。',
+    created: '2026-12-19 09:20', updated: '2026-12-21 14:35',
+    history: [
+      ['2026-12-21 14:35', '图片制作任务开始执行。'],
+      ['2026-12-21 14:30', '店铺负责人确认批量任务的费用、耗时和服务。'],
+      ['2026-12-20 17:00', '店铺负责人确认样稿和分镜。'],
+      ['2026-12-19 09:20', '店铺负责人创建项目。']
+    ]
+  },
+  {
+    id: 'JD-20261220-005', name: '浴室置物架新品项目', category: '卫浴收纳 · 2 种颜色',
+    createdBy: 'owner-demo', members: ['owner-demo', 'operator-demo'], assignee: '运营成员',
+    group: 'running', status: '等待补拍', stage: '补拍指导',
+    next: '运营成员补拍安装结构和承重演示。上传后继续核对商品事实。',
+    created: '2026-12-20 13:10', updated: '2026-12-21 10:50',
+    history: [
+      ['2026-12-21 10:50', '运营成员领取安装结构与承重演示补拍任务。'],
+      ['2026-12-20 15:00', '智能体列出缺失镜头和拍摄建议。'],
+      ['2026-12-20 13:10', '店铺负责人创建项目。']
+    ]
+  },
+  {
+    id: 'JD-20261215-006', name: '棉麻收纳篮新品项目', category: '家居百货 · 3 种颜色',
+    createdBy: 'owner-demo', members: ['owner-demo'], assignee: '店铺负责人',
+    group: 'history', status: '已完成', stage: '素材交付',
+    next: '负责人已确认成品并完成素材包交付。可回看本次任务记录。',
+    created: '2026-12-15 09:10', updated: '2026-12-19 16:30',
+    history: [
+      ['2026-12-19 16:30', '店铺负责人导出已确认的正式素材包，任务完成。'],
+      ['2026-12-19 16:20', '店铺负责人确认最终图片、视频和上架文案。'],
+      ['2026-12-18 10:00', '完成第一轮成品修改。'],
+      ['2026-12-15 09:10', '店铺负责人创建项目。']
+    ]
+  },
+  {
+    id: 'JD-20261212-007', name: '透明收纳罐新品项目', category: '厨房收纳 · 1 款',
+    createdBy: 'operator-demo', members: ['owner-demo', 'operator-demo'], assignee: '店铺负责人',
+    group: 'history', status: '已完成', stage: '素材交付',
+    next: '负责人已完成验收和素材交付。可回看参与记录与交付时间。',
+    created: '2026-12-12 11:00', updated: '2026-12-17 15:45',
+    history: [
+      ['2026-12-17 15:45', '负责人确认成品并导出素材包，任务完成。'],
+      ['2026-12-16 14:10', '完成图片、详情页与视频审核。'],
+      ['2026-12-12 11:00', '运营成员创建项目并邀请店铺负责人参与。']
+    ]
+  },
+  {
+    id: 'JD-20261210-008', name: '金属挂钩新品项目', category: '家居百货 · 1 款',
+    createdBy: 'owner-demo', members: ['owner-demo'], assignee: '店铺负责人',
+    group: 'history', status: '已取消', stage: '事实确认',
+    next: '商品计划调整，负责人已取消任务。已整理资料和取消原因保留在历史中。',
+    created: '2026-12-10 14:00', updated: '2026-12-16 10:00',
+    history: [
+      ['2026-12-16 10:00', '店铺负责人因商品计划调整取消任务。'],
+      ['2026-12-11 09:30', '智能体整理商品资料和待确认参数。'],
+      ['2026-12-10 14:00', '店铺负责人创建项目。']
+    ]
+  },
+  {
+    id: 'JD-OTHER-009', name: '其他成员的独立任务', category: '演示权限范围',
+    createdBy: 'other-demo', members: ['other-demo'], assignee: '其他成员',
+    group: 'todo', status: '待补充资料', stage: '资料输入',
+    next: '补充资料。', created: '2026-12-21 09:00', updated: '2026-12-21 15:00', history: []
+  }
+];
+
+const myTasks = tasks.filter(task => task.createdBy === currentUser.id || task.members.includes(currentUser.id));
+const projectSteps = ['input', 'shoot', 'facts', 'creative', 'batch', 'review', 'delivery'];
+const projectStepNames = {input: '资料输入', shoot: '补拍指导', facts: '商品事实', creative: '创意样稿', batch: '批量制作', review: '质量审核', delivery: '素材交付'};
+const directionNames = {cream: '原木奶油风', minimal: '现代极简风', detail: '品质细节风'};
+const workflowStorageKey = 'jd-visual-v1-workflow';
+const outputItems = [
+  {id: 'main1', name: '首图', folder: '01-主图', check: '商品外观、Logo、主体比例与首屏层级'},
+  {id: 'main2', name: '白底图', folder: '01-主图', check: '白底、边缘、商品颜色和结构'},
+  {id: 'main3', name: '家居场景图', folder: '01-主图', check: '家居构图、商品比例与颜色保真'},
+  {id: 'main4', name: '事实卖点图', folder: '01-主图', check: '仅使用已确认文案，排除待验证卖点'},
+  {id: 'main5', name: '结构细节图', folder: '01-主图', check: '出纸口、边角和开合结构'},
+  {id: 'main6', name: '参数图', folder: '01-主图', check: '示例实测尺寸 22 × 13 × 10 cm 与来源对应'},
+  {id: 'skuW', name: 'SKU 奶白 · TB-01-W', folder: '02-SKU', check: '奶白颜色、SKU 编号与文件对应'},
+  {id: 'skuG', name: 'SKU 雾灰 · TB-01-G', folder: '02-SKU', check: '雾灰颜色、SKU 编号与文件对应'},
+  {id: 'skuS', name: 'SKU 鼠尾草绿 · TB-01-S', folder: '02-SKU', check: '鼠尾草绿颜色、SKU 编号与文件对应'},
+  {id: 'detail', name: '完整详情页', folder: '03-详情页', check: '三色、尺寸、结构和确认文案完整一致'},
+  {id: 'video', name: '商品展示视频', folder: '04-视频', check: '单独核对真实抽纸、换纸与开合镜头及来源'},
+  {id: 'cover', name: '视频封面', folder: '04-视频', check: '封面商品、标题、颜色和视频内容对应'},
+  {id: 'copy', name: '上架文案', folder: '05-文案与记录', check: '参数与确认版本一致，排除未验证稳定性描述'}
+];
+let storageAvailable = true;
+let generationTimer;
+
+function defaultWorkflow() {
+  return {
+    version: 1, step: 'input', evidenceReady: false, factsAcknowledged: false, factsConfirmed: false,
+    direction: 'cream', creativeAcknowledged: false, creativeConfirmed: false,
+    budgetAcknowledged: false, serviceAcknowledged: false, budgetConfirmed: false,
+    generation: 'idle', startedAt: 0, revisions: 0, revisionTarget: 'main3', revisionNote: '',
+    reviews: {}, finalAcknowledged: false, finalApproved: false, exported: false, events: []
+  };
+}
+
+function loadWorkflow() {
+  const initial = defaultWorkflow();
+  try {
+    const saved = JSON.parse(localStorage.getItem(workflowStorageKey));
+    if (!saved || saved.version !== initial.version) return initial;
+    Object.keys(initial).forEach(key => {
+      if (typeof initial[key] === typeof saved[key] && initial[key] !== null) initial[key] = saved[key];
+    });
+    if (!projectSteps.includes(initial.step)) initial.step = 'input';
+    if (!Object.hasOwn(directionNames, initial.direction)) initial.direction = 'cream';
+    if (!['idle', 'running', 'revising', 'done'].includes(initial.generation)) initial.generation = 'idle';
+    initial.startedAt = Number.isFinite(initial.startedAt) ? initial.startedAt : 0;
+    initial.revisions = Math.max(0, Math.min(2, Math.floor(initial.revisions || 0)));
+    initial.reviews = Object.fromEntries(outputItems.map(item => [item.id, saved.reviews?.[item.id] === true]));
+    initial.events = Array.isArray(saved.events) ? saved.events.filter(event => Array.isArray(event) && event.length === 2 && event.every(value => typeof value === 'string')).slice(0, 100) : [];
+    initial.factsConfirmed = initial.evidenceReady && initial.factsAcknowledged && initial.factsConfirmed;
+    initial.creativeConfirmed = initial.factsConfirmed && initial.creativeAcknowledged && initial.creativeConfirmed;
+    initial.budgetConfirmed = initial.creativeConfirmed && initial.budgetAcknowledged && initial.serviceAcknowledged && initial.budgetConfirmed;
+    if (!initial.budgetConfirmed) initial.generation = 'idle';
+    initial.finalApproved = initial.generation === 'done' && initial.finalAcknowledged && outputItems.every(item => initial.reviews[item.id]) && initial.finalApproved;
+    initial.exported = initial.finalApproved && initial.exported;
+    return initial;
+  } catch {
+    storageAvailable = false;
+    return initial;
+  }
+}
+
+let workflow = loadWorkflow();
+const originalProjectHistory = myTasks[0].history.slice();
+
+function persistWorkflow() {
+  try {
+    localStorage.setItem(workflowStorageKey, JSON.stringify(workflow));
+  } catch {
+    storageAvailable = false;
+  }
+}
+
+function workflowEvent(message) {
+  const now = new Date();
+  const timestamp = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0') + ' ' + String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
+  workflow.events.unshift([timestamp, message]);
+  workflow.events = workflow.events.slice(0, 100);
+  persistWorkflow();
+}
+
+function canOpenProjectStep(step) {
+  if (['input', 'shoot'].includes(step)) return true;
+  if (step === 'facts') return workflow.evidenceReady;
+  if (step === 'creative') return workflow.factsConfirmed;
+  if (step === 'batch') return workflow.creativeConfirmed;
+  if (step === 'review') return ['done', 'revising'].includes(workflow.generation);
+  if (step === 'delivery') return workflow.finalApproved;
+  return false;
+}
+
+function nextWorkflowStep() {
+  if (workflow.finalApproved) return 'delivery';
+  if (['done', 'revising'].includes(workflow.generation)) return 'review';
+  if (workflow.creativeConfirmed) return 'batch';
+  if (workflow.factsConfirmed) return 'creative';
+  if (workflow.evidenceReady) return 'facts';
+  return 'shoot';
+}
+
+function invalidateProduction() {
+  window.clearInterval(generationTimer);
+  workflow.budgetConfirmed = false;
+  workflow.budgetAcknowledged = false;
+  workflow.serviceAcknowledged = false;
+  workflow.generation = 'idle';
+  workflow.startedAt = 0;
+  workflow.revisions = 0;
+  workflow.reviews = {};
+  workflow.finalAcknowledged = false;
+  workflow.finalApproved = false;
+  workflow.exported = false;
+}
+
+function syncProjectTask() {
+  const task = myTasks[0];
+  let activeStep = workflow.step;
+  if (workflow.evidenceReady) activeStep = 'facts';
+  if (workflow.factsConfirmed) activeStep = 'creative';
+  if (workflow.creativeConfirmed) activeStep = 'batch';
+  if (['done', 'revising'].includes(workflow.generation)) activeStep = 'review';
+  if (workflow.finalApproved) activeStep = 'delivery';
+  task.stage = projectStepNames[activeStep];
+  task.history = workflow.events.concat(originalProjectHistory);
+  if (workflow.events.length) task.updated = workflow.events[0][0];
+  task.group = 'todo';
+  task.assignee = currentUser.name;
+  const statusByStep = {input: '待补充资料', facts: '待核对事实', shoot: '待补拍', creative: '待确认样稿', batch: '待确认批量任务', review: '待验收成品', delivery: '待导出素材包'};
+  task.status = statusByStep[activeStep];
+  task.next = '继续' + projectStepNames[nextWorkflowStep()] + '，查看本次项目记录。';
+  if (['running', 'revising'].includes(workflow.generation)) {
+    task.group = 'running';
+    task.assignee = '智能体';
+    task.status = workflow.generation === 'revising' ? '修改中' : '制作中';
+    task.next = '演示任务正在处理，完成后逐项审核。';
+  }
+  if (workflow.exported) {
+    task.group = 'history';
+    task.status = '已完成';
+    task.stage = '素材交付';
+    task.next = '演示素材包已发起下载，可查看交付记录或重新下载。';
+  }
+}
+
+function showToast(message) {
+  toast.textContent = message;
+  toast.classList.add('show');
+  window.clearTimeout(window.__toast);
+  window.__toast = window.setTimeout(() => toast.classList.remove('show'), 2200);
+}
+
+function currentView() {
+  const key = new URLSearchParams(location.search).get('variant');
+  return order.includes(key) ? key : 'home';
+}
+
+function currentProjectStep() {
+  const requested = new URLSearchParams(location.search).get('step');
+  const step = projectSteps.includes(requested) ? requested : workflow.step;
+  return canOpenProjectStep(step) ? step : nextWorkflowStep();
+}
+
+function renderProjectStep() {
+  const step = currentProjectStep();
+  const url = new URL(location.href);
+  if (url.searchParams.get('step') !== step) {
+    url.searchParams.set('step', step);
+    history.replaceState({}, '', url);
+  }
+  workflow.step = step;
+  persistWorkflow();
+  document.querySelectorAll('[data-project-panel]').forEach(panel => {
+    panel.hidden = panel.dataset.projectPanel !== step;
+  });
+  document.querySelectorAll('#a .nav-list [data-project-step]').forEach(button => {
+    const isCurrent = button.dataset.projectStep === step;
+    const available = canOpenProjectStep(button.dataset.projectStep);
+    button.disabled = !available;
+    button.title = available ? '查看' + button.textContent : '完成前序确认后开放';
+    button.classList.toggle('active', isCurrent);
+    if (isCurrent) button.setAttribute('aria-current', 'step');
+    else button.removeAttribute('aria-current');
+  });
+  const stepIndex = projectSteps.indexOf(step);
+  const completedSteps = {
+    input: true,
+    shoot: workflow.evidenceReady,
+    facts: workflow.factsConfirmed,
+    creative: workflow.creativeConfirmed,
+    batch: workflow.generation === 'done',
+    review: workflow.finalApproved,
+    delivery: workflow.exported
+  };
+  document.querySelectorAll('#a .step').forEach((item, index) => {
+    item.classList.toggle('current', index === stepIndex);
+    const complete = completedSteps[projectSteps[index]];
+    item.classList.toggle('done', index !== stepIndex && complete);
+    if (index === stepIndex) item.setAttribute('aria-current', 'step');
+    else item.removeAttribute('aria-current');
+  });
+  document.getElementById('projectNext').hidden = step !== 'input';
+  document.title = projectStepNames[step] + '｜抽纸盒新品项目';
+  renderWorkflow();
+  [document.querySelector('#a .nav-list'), document.querySelector('#a .stepper')].forEach(container => {
+    const active = container.querySelector('[aria-current="step"]');
+    if (!active || container.scrollWidth <= container.clientWidth) return;
+    const position = active.getBoundingClientRect();
+    const bounds = container.getBoundingClientRect();
+    container.scrollLeft += position.left - bounds.left - (container.clientWidth - position.width) / 2;
+  });
+}
+
+function navigateToProjectStep(step) {
+  if (!canOpenProjectStep(step)) {
+    showToast('请先完成前序步骤的确认');
+    return;
+  }
+  const url = new URL(location.href);
+  url.searchParams.set('variant', 'a');
+  url.searchParams.set('step', step);
+  if (url.href !== location.href) history.pushState({}, '', url);
+  render();
+  window.scrollTo(0, 0);
+  const heading = document.querySelector('[data-project-panel="' + step + '"] h2');
+  heading.focus({preventScroll: true});
+}
+
+function renderWorkflow() {
+  document.getElementById('factsAcknowledged').checked = workflow.factsAcknowledged;
+  document.getElementById('factsAcknowledged').disabled = !workflow.evidenceReady;
+  document.getElementById('confirmFacts').disabled = !workflow.evidenceReady || !workflow.factsAcknowledged;
+  document.getElementById('factsApprovalHint').textContent = workflow.evidenceReady ? '核对商品事实和文案后，勾选确认项进入创意样稿。' : '先完成第 2 步补拍指导并检查资料。';
+  document.getElementById('factsStatus').textContent = workflow.factsConfirmed ? '已确认' : '待核对';
+  document.getElementById('factsStatus').className = workflow.factsConfirmed ? 'pill' : 'pill gold';
+  document.getElementById('factsNotice').textContent = workflow.evidenceReady ? '示例资料已补齐。演示参数为 22 × 13 × 10 cm、PP 材质。“单手抽纸不移位”继续标为待验证并排除在正式文案外。' : '已整理当前演示资料。尺寸、材质和功能仍需补充依据。';
+  const factRows = document.querySelectorAll('#projectFacts .project-facts-table tbody tr');
+  const dimensions = workflow.evidenceReady ? ['22 × 13 × 10 cm（示例）', '示例实测记录 · v1', '待核对'] : ['主推尺寸，长宽高待填写', '待上传实测尺寸记录', '待补充'];
+  const material = workflow.evidenceReady ? ['PP（示例）', '示例供应商说明与实物核对记录 · v1', '待核对'] : ['待负责人核对', '待上传供应商说明和实物核对记录', '待补充'];
+  [dimensions, material].forEach((values, index) => {
+    factRows[index + 1].children[1].textContent = values[0];
+    factRows[index + 1].children[2].textContent = values[1];
+    factRows[index + 1].querySelector('.pill').textContent = workflow.factsConfirmed ? '已确认' : values[2];
+  });
+  factRows[0].querySelector('.pill').textContent = workflow.factsConfirmed ? '已确认' : '待核对';
+  factRows[3].children[2].textContent = workflow.evidenceReady ? '示例抽纸与换纸镜头记录 · v1，稳定性描述仍待验证' : '缺少真实抽纸演示视频，待验证内容暂不进入正式文案';
+  document.getElementById('factsEvidenceList').hidden = workflow.evidenceReady;
+  document.querySelector('#factsEvidenceList').previousElementSibling.textContent = workflow.evidenceReady ? '证据核对' : '待补充证据';
+  document.getElementById('factsBackToShoot').textContent = workflow.evidenceReady ? '查看补拍资料' : '前往补拍指导';
+  const shootButton = document.getElementById('addShootEvidence');
+  shootButton.disabled = workflow.evidenceReady;
+  shootButton.textContent = workflow.evidenceReady ? '演示补拍资料已添加' : '添加演示补拍资料';
+  document.getElementById('shootStatus').textContent = workflow.evidenceReady ? '已添加资料' : '待补充';
+  document.getElementById('recheckEvidence').disabled = !workflow.evidenceReady;
+  document.getElementById('shootEvidenceStatus').textContent = workflow.evidenceReady ? '示例资料已添加，点击下方按钮检查并进入第 3 步商品事实。' : '等待添加演示补拍资料。';
+  document.getElementById('creativeAcknowledged').checked = workflow.creativeAcknowledged;
+  document.getElementById('confirmCreative').disabled = !workflow.creativeAcknowledged;
+  document.getElementById('creativeStatus').textContent = workflow.creativeConfirmed ? '已确认' : '待确认';
+  document.getElementById('creativeStatus').className = workflow.creativeConfirmed ? 'pill' : 'pill gold';
+  document.querySelectorAll('[data-direction]').forEach(button => {
+    button.setAttribute('aria-pressed', String(button.dataset.direction === workflow.direction));
+  });
+  document.getElementById('selectedDirectionSummary').textContent = '当前选择 · ' + directionNames[workflow.direction] + ' · 布局样稿示意';
+  document.getElementById('batchDirection').textContent = directionNames[workflow.direction];
+  document.getElementById('budgetAcknowledged').checked = workflow.budgetAcknowledged;
+  document.getElementById('serviceAcknowledged').checked = workflow.serviceAcknowledged;
+  const making = ['running', 'revising'].includes(workflow.generation);
+  document.getElementById('batchConsent').hidden = workflow.budgetConfirmed;
+  document.getElementById('startBatch').hidden = workflow.generation !== 'idle';
+  document.getElementById('startBatch').disabled = !workflow.budgetAcknowledged || !workflow.serviceAcknowledged;
+  document.getElementById('goToReview').hidden = workflow.generation !== 'done';
+  document.getElementById('batchProgressBox').hidden = workflow.generation === 'idle';
+  document.getElementById('batchStatus').textContent = making ? '处理中' : workflow.generation === 'done' ? '制作完成' : '待确认';
+  document.getElementById('batchHint').textContent = making ? '本地演示正在处理，完成后点击“去审核”继续。' : workflow.generation === 'done' ? '演示制作完成，等待负责人逐项审核。' : '勾选费用与服务确认项后开始本地模拟制作。';
+  document.getElementById('workflowStorageHint').textContent = storageAvailable ? '任务状态保存在当前浏览器，返回“我的任务”可继续处理。' : '当前浏览器无法保存本地状态，刷新后将重新开始。';
+  const jobs = document.getElementById('batchJobs');
+  jobs.replaceChildren();
+  ['主图与 SKU 图片', '详情页与上架文案', '真实功能视频剪辑与封面'].forEach(name => {
+    const item = document.createElement('li');
+    const title = document.createElement('strong');
+    title.textContent = name;
+    const state = document.createElement('span');
+    state.textContent = workflow.generation === 'done' ? '演示记录已生成' : making ? '本地演示处理中' : '等待确认';
+    item.append(title, state);
+    jobs.appendChild(item);
+  });
+  renderReviewItems();
+  document.getElementById('finalAcknowledged').checked = workflow.finalAcknowledged;
+  document.getElementById('finalAcknowledged').disabled = workflow.generation !== 'done';
+  document.getElementById('revisionCount').textContent = '已使用 ' + workflow.revisions + ' / 2 轮修改';
+  document.getElementById('revisionHint').textContent = making ? '演示修改正在处理，完成后重新核对修改项。' : workflow.revisions >= 2 ? '已用完两轮修改，仍不合格的素材请保留为待处理。' : '提交修改后，该项原有审核结果失效，需重新验收。';
+  document.getElementById('submitRevision').disabled = workflow.generation !== 'done' || workflow.revisions >= 2;
+  document.getElementById('revisionNote').value = workflow.revisionNote;
+  document.getElementById('revisionNote').disabled = making || workflow.revisions >= 2;
+  const target = document.getElementById('revisionTarget');
+  if (!target.options.length) {
+    outputItems.forEach(item => target.add(new Option(item.name, item.id)));
+  }
+  target.value = workflow.revisionTarget;
+  target.disabled = making || workflow.revisions >= 2;
+  document.getElementById('deliverySummary').textContent = '13 项成品已确认 · ' + directionNames[workflow.direction] + ' · 演示费用 ¥18.60';
+  document.getElementById('deliveryCopy').textContent = listingCopy();
+  document.getElementById('exportPackage').disabled = !workflow.finalApproved;
+  document.getElementById('exportHint').textContent = workflow.exported ? '已发起演示 ZIP 下载，任务已进入“我的任务”的历史记录。' : '导出后将本次任务记为已完成，可从历史记录回看。';
+  const miniStatus = document.querySelector('#a .project-mini .pill');
+  miniStatus.textContent = workflow.exported ? '已完成' : '进行中';
+  const evidenceCells = document.querySelectorAll('#projectInput .sku-table tbody tr');
+  if (workflow.evidenceReady) {
+    evidenceCells.forEach(row => {
+      row.children[3].textContent = '正面、侧面、顶部';
+      row.children[4].textContent = '已齐';
+      row.children[4].className = 'status-ok';
+    });
+  }
+  updateReviewApproval();
+  updateGenerationProgress();
+}
+
+function listingCopy() {
+  return '抽纸盒，提供奶白、雾灰、鼠尾草绿三色。示例尺寸 22 × 13 × 10 cm，示例材质 PP。按实拍记录展示抽纸与换纸方式。';
+}
+
+function renderReviewItems() {
+  const list = document.getElementById('reviewItems');
+  list.replaceChildren();
+  outputItems.forEach(item => {
+    const row = document.createElement('div');
+    row.className = 'workflow-review-item';
+    const information = document.createElement('div');
+    const name = document.createElement('strong');
+    name.textContent = item.name;
+    const scope = document.createElement('small');
+    scope.textContent = item.check;
+    information.append(name, scope);
+    const actions = document.createElement('div');
+    actions.className = 'workflow-review-actions';
+    const preview = document.createElement('button');
+    preview.textContent = '查看示意';
+    preview.onclick = () => previewOutput(item);
+    const label = document.createElement('label');
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.dataset.reviewItem = item.id;
+    checkbox.checked = workflow.reviews[item.id] === true;
+    checkbox.disabled = workflow.generation !== 'done';
+    checkbox.onchange = () => {
+      workflow.reviews[item.id] = checkbox.checked;
+      workflow.finalAcknowledged = false;
+      workflow.finalApproved = false;
+      workflow.exported = false;
+      document.getElementById('finalAcknowledged').checked = false;
+      workflowEvent(item.name + (checkbox.checked ? ' · 负责人标记审核通过。' : ' · 负责人撤回通过，待重新验收。'));
+      updateReviewApproval();
+      updateProjectNavigation();
+    };
+    label.append(checkbox, document.createTextNode('通过'));
+    actions.append(preview, label);
+    row.append(information, actions);
+    list.appendChild(row);
+  });
+}
+
+function updateReviewApproval() {
+  const approved = outputItems.filter(item => workflow.reviews[item.id]).length;
+  document.getElementById('reviewCount').textContent = approved + ' / 13 已通过';
+  document.getElementById('reviewCount').className = approved === 13 ? 'pill' : 'pill gold';
+  document.getElementById('reviewHint').textContent = approved === 13 ? '各项已标记通过，勾选最终确认后可交付。' : '还有 ' + (13 - approved) + ' 项待审核，视频需独立确认。';
+  document.getElementById('approveFinal').disabled = workflow.generation !== 'done' || approved !== 13 || !workflow.finalAcknowledged;
+}
+
+function updateProjectNavigation() {
+  document.querySelectorAll('#a .nav-list [data-project-step]').forEach(button => {
+    button.disabled = !canOpenProjectStep(button.dataset.projectStep);
+  });
+}
+
+function previewOutput(item) {
+  document.getElementById('assetPreviewTitle').textContent = item.name;
+  document.getElementById('assetPreviewScope').textContent = '检查范围 · ' + item.check;
+  document.getElementById('assetPreviewVisual').className = 'workflow-preview ' + workflow.direction;
+  const revision = workflow.events.find(event => event[1].includes('提交修改 · ' + item.name + ' ·'));
+  document.getElementById('assetPreviewContent').textContent = item.id === 'copy' ? listingCopy() : '视觉方向 · ' + directionNames[workflow.direction] + '\n来源 · 已确认事实与示例实拍记录 v1\n' + (revision ? revision[1] : '本项为本地演示生成记录。');
+  document.getElementById('assetPreview').showModal();
+}
+
+function updateGenerationProgress() {
+  const processing = ['running', 'revising'].includes(workflow.generation);
+  const progress = workflow.generation === 'done' ? 100 : processing ? Math.min(100, Math.floor((Date.now() - workflow.startedAt) / 50)) : 0;
+  document.getElementById('batchProgress').value = progress;
+  document.getElementById('batchProgressValue').textContent = progress + '%';
+  document.getElementById('batchProgressLabel').textContent = workflow.generation === 'done' ? '演示制作完成' : workflow.generation === 'revising' ? '正在处理修改' : '正在整理演示产物';
+  if (processing && progress === 100) {
+    workflow.generation = 'done';
+    window.clearInterval(generationTimer);
+    workflowEvent('演示制作完成，等待负责人审核。');
+    render();
+    showToast('演示制作完成，可前往质量审核');
+  }
+}
+
+function startGeneration(isRevision) {
+  workflow.generation = isRevision ? 'revising' : 'running';
+  workflow.startedAt = Date.now();
+  persistWorkflow();
+  window.clearInterval(generationTimer);
+  generationTimer = window.setInterval(updateGenerationProgress, 250);
+  render();
+}
+
+function createDemoArchive() {
+  const encoder = new TextEncoder();
+  const files = outputItems.map(item => ({
+    name: item.folder + '/' + item.name.replaceAll(' · ', '-') + '.txt',
+    content: '京东新品视觉智能体 · 演示交付\n\n素材 · ' + item.name + '\n检查范围 · ' + item.check + '\n视觉方向 · ' + directionNames[workflow.direction] + '\n审核结果 · 负责人已确认\n\n' + (item.id === 'copy' ? listingCopy() : '本文件为素材说明记录，媒体内容采用原型中的布局示意。')
+  }));
+  files.push({name: '05-文案与记录/任务记录.json', content: JSON.stringify({
+    demo: true, project: '抽纸盒新品项目', taskId: 'JD-20261221-001',
+    direction: directionNames[workflow.direction], facts: {dimensions: '22 × 13 × 10 cm（示例）', material: 'PP（示例）'},
+    estimatedCostCNY: 18.60, estimatedMinutes: 20, service: '火山方舟计划服务，模型与条款待核验，演示未外发',
+    sources: ['示例三色实拍记录 v1', '示例实测尺寸记录 v1', '示例材质说明 v1', '示例抽纸与换纸镜头记录 v1'],
+    provenance: '本地交互原型的示例记录', revisions: workflow.revisions, approvals: workflow.reviews,
+    events: workflow.events
+  }, null, 2)});
+  files.push({name: '交付说明.txt', content: '本包用于原型流程演示。包含13项素材说明、示例文案、费用、来源和审批记录。\n实际图片、视频和详情页文件由正式制作阶段提供。\n运营核对后手动发布。'});
+
+  // ZIP 的 Store 方法保留 UTF-8 文件名，无需引入压缩依赖。
+  const chunks = [];
+  const directory = [];
+  let offset = 0;
+  let directorySize = 0;
+  files.forEach(file => {
+    const name = encoder.encode(file.name);
+    const data = encoder.encode('\ufeff' + file.content);
+    let crc = 0xffffffff;
+    data.forEach(byte => {
+      crc ^= byte;
+      for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+    });
+    crc = (crc ^ 0xffffffff) >>> 0;
+    const local = new Uint8Array(30 + name.length);
+    const localView = new DataView(local.buffer);
+    localView.setUint32(0, 0x04034b50, true);
+    localView.setUint16(4, 20, true);
+    localView.setUint16(6, 0x0800, true);
+    localView.setUint16(12, 0x5d95, true);
+    localView.setUint32(14, crc, true);
+    localView.setUint32(18, data.length, true);
+    localView.setUint32(22, data.length, true);
+    localView.setUint16(26, name.length, true);
+    local.set(name, 30);
+    const central = new Uint8Array(46 + name.length);
+    const centralView = new DataView(central.buffer);
+    centralView.setUint32(0, 0x02014b50, true);
+    centralView.setUint16(4, 20, true);
+    centralView.setUint16(6, 20, true);
+    centralView.setUint16(8, 0x0800, true);
+    centralView.setUint16(14, 0x5d95, true);
+    centralView.setUint32(16, crc, true);
+    centralView.setUint32(20, data.length, true);
+    centralView.setUint32(24, data.length, true);
+    centralView.setUint16(28, name.length, true);
+    centralView.setUint32(42, offset, true);
+    central.set(name, 46);
+    chunks.push(local, data);
+    directory.push(central);
+    offset += local.length + data.length;
+    directorySize += central.length;
+  });
+  const end = new Uint8Array(22);
+  const endView = new DataView(end.buffer);
+  endView.setUint32(0, 0x06054b50, true);
+  endView.setUint16(8, files.length, true);
+  endView.setUint16(10, files.length, true);
+  endView.setUint32(12, directorySize, true);
+  endView.setUint32(16, offset, true);
+  return new Blob([...chunks, ...directory, end], {type: 'application/zip'});
+}
+
+function exportDemoPackage() {
+  if (!workflow.finalApproved || !outputItems.every(item => workflow.reviews[item.id])) return;
+  const button = document.getElementById('exportPackage');
+  button.disabled = true;
+  let downloadUrl;
+  try {
+    const archive = createDemoArchive();
+    downloadUrl = URL.createObjectURL(archive);
+    const link = document.createElement('a');
+    link.href = downloadUrl;
+    link.download = '抽纸盒-演示素材包.zip';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    workflow.exported = true;
+    workflowEvent('负责人发起演示素材包 ZIP 下载，本次任务记为已完成。');
+    render();
+    showToast('演示素材包已发起下载');
+  } catch {
+    showToast('下载未能启动，请重试');
+    button.disabled = false;
+  } finally {
+    if (downloadUrl) window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 60000);
+  }
+}
+
+function navigateTo(view) {
+  const url = new URL(location.href);
+  if (view === 'home') url.searchParams.delete('variant');
+  else url.searchParams.set('variant', view);
+  history.pushState({}, '', url);
+  render();
+  window.scrollTo(0, 0);
+}
+
+function selectedFilter() {
+  const filter = new URLSearchParams(location.search).get('filter');
+  return Object.hasOwn(filterNames, filter) ? filter : 'all';
+}
+
+function updateTaskFilter(filter, query) {
+  const url = new URL(location.href);
+  url.searchParams.set('filter', filter);
+  if (query) url.searchParams.set('q', query);
+  else url.searchParams.delete('q');
+  history.replaceState({}, '', url);
+  renderTasks();
+}
+
+function statusClass(task) {
+  if (task.status === '已完成') return 'completed';
+  return task.group;
+}
+
+function addCell(row, text) {
+  const cell = document.createElement('td');
+  if (text) cell.textContent = text;
+  row.appendChild(cell);
+  return cell;
+}
+
+function renderTasks() {
+  syncProjectTask();
+  const filter = selectedFilter();
+  const query = new URLSearchParams(location.search).get('q') || '';
+  document.getElementById('taskSearch').value = query;
+  document.querySelectorAll('[data-filter]').forEach(button => {
+    button.setAttribute('aria-pressed', String(button.dataset.filter === filter));
+  });
+  document.querySelectorAll('[data-count]').forEach(counter => {
+    const group = counter.dataset.count;
+    counter.textContent = myTasks.filter(task => group === 'all' || task.group === group).length;
+  });
+
+  const priority = {todo: 0, running: 1, history: 2};
+  const searchTerm = query.trim().toLocaleLowerCase();
+  const visibleTasks = myTasks.filter(task => {
+    const matchesGroup = filter === 'all' || task.group === filter;
+    const matchesSearch = (task.name + ' ' + task.id).toLocaleLowerCase().includes(searchTerm);
+    return matchesGroup && matchesSearch;
+  }).sort((first, second) => priority[first.group] - priority[second.group] || second.updated.localeCompare(first.updated));
+
+  const rows = document.getElementById('taskRows');
+  rows.replaceChildren();
+  visibleTasks.forEach(task => {
+    const row = document.createElement('tr');
+    const titleCell = addCell(row);
+    const title = document.createElement('button');
+    title.className = 'task-name';
+    title.textContent = task.name;
+    title.onclick = () => openTaskDetail(task.id);
+    titleCell.appendChild(title);
+    const subtitle = document.createElement('small');
+    subtitle.textContent = task.id + ' · ' + task.category;
+    titleCell.appendChild(subtitle);
+
+    const statusCell = addCell(row);
+    const status = document.createElement('span');
+    status.className = 'task-status ' + statusClass(task);
+    status.textContent = task.status;
+    statusCell.appendChild(status);
+    const nextCell = addCell(row, task.next);
+    const assignee = document.createElement('small');
+    assignee.textContent = '当前处理人 · ' + task.assignee;
+    nextCell.appendChild(assignee);
+    const updatedCell = addCell(row);
+    const time = document.createElement('time');
+    time.dateTime = task.updated.replace(' ', 'T');
+    time.textContent = task.updated;
+    updatedCell.appendChild(time);
+    const operationCell = addCell(row);
+    const operation = document.createElement('button');
+    operation.className = 'task-operation';
+    const labels = {todo: '查看待办', running: '查看进度', history: '查看记录'};
+    operation.textContent = task.view ? '继续任务 →' : labels[task.group];
+    operation.onclick = () => task.view ? navigateTo(task.view) : openTaskDetail(task.id);
+    operationCell.appendChild(operation);
+    rows.appendChild(row);
+  });
+  document.getElementById('taskSummary').textContent = filterNames[filter] + ' · ' + visibleTasks.length + ' 项' + (filter === 'all' ? ' · 待我处理优先，其余按最近更新排列' : ' · 按最近更新排列');
+  document.getElementById('taskEmpty').hidden = visibleTasks.length > 0;
+  document.querySelector('.task-table').hidden = visibleTasks.length === 0;
+}
+
+function openTaskDetail(id) {
+  const task = myTasks.find(item => item.id === id);
+  if (!task) return;
+  document.getElementById('taskDetailTitle').textContent = task.name;
+  const status = document.getElementById('taskDetailStatus');
+  status.textContent = task.status;
+  status.className = 'task-status ' + statusClass(task);
+  document.getElementById('taskDetailId').textContent = task.id;
+  document.getElementById('taskDetailStage').textContent = task.stage;
+  document.getElementById('taskDetailAssignee').textContent = task.assignee;
+  document.getElementById('taskDetailCreated').textContent = task.created;
+  document.getElementById('taskDetailNextLabel').textContent = task.group === 'history' ? '任务结果' : '下一步';
+  document.getElementById('taskDetailNext').textContent = task.next;
+  const list = document.getElementById('taskDetailHistory');
+  list.replaceChildren();
+  task.history.forEach(([date, event]) => {
+    const item = document.createElement('li');
+    const time = document.createElement('time');
+    time.dateTime = date.replace(' ', 'T');
+    time.textContent = date;
+    item.append(time, document.createTextNode(event));
+    list.appendChild(item);
+  });
+  const openProject = document.getElementById('openTaskProject');
+  openProject.hidden = !task.view;
+  openProject.onclick = () => navigateTo(task.view);
+  taskDialog.showModal();
+}
+
+function render() {
+  if (taskDialog.open) taskDialog.close();
+  const key = currentView();
+  document.querySelectorAll('.variant').forEach(view => view.classList.toggle('active', view.id === key));
+  const switcher = document.querySelector('.switcher');
+  switcher.hidden = key === 'home';
+  if (key === 'home') {
+    document.title = '我的任务｜京东新品视觉智能体';
+    renderTasks();
+  } else {
+    document.title = names[key] + '｜京东新品视觉智能体';
+    document.getElementById('switchLabel').innerHTML = '演示页面 · <b>' + key.toUpperCase() + '</b> · ' + names[key];
+    if (key === 'a') renderProjectStep();
+  }
+}
+
+function switchTo(offset) {
+  const index = order.indexOf(currentView());
+  if (index < 0) return;
+  navigateTo(order[(index + offset + order.length) % order.length]);
+}
+
+document.querySelectorAll('.variant:not(#home) .top-actions').forEach(actions => {
+  const homeButton = document.createElement('button');
+  homeButton.className = 'btn task-home-link';
+  homeButton.textContent = '我的任务';
+  homeButton.onclick = () => navigateTo('home');
+  actions.prepend(homeButton);
+});
+const sidebarHome = document.createElement('button');
+sidebarHome.className = 'btn task-home-link';
+sidebarHome.textContent = '← 我的任务';
+sidebarHome.onclick = () => navigateTo('home');
+document.querySelector('#a .sidebar').prepend(sidebarHome);
+
+document.querySelectorAll('[data-filter]').forEach(button => {
+  button.onclick = () => updateTaskFilter(button.dataset.filter, document.getElementById('taskSearch').value);
+});
+document.getElementById('taskSearch').oninput = event => updateTaskFilter(selectedFilter(), event.target.value);
+document.getElementById('resetTasks').onclick = () => updateTaskFilter('all', '');
+document.getElementById('closeTaskDetail').onclick = () => taskDialog.close();
+document.getElementById('backToTasks').onclick = () => taskDialog.close();
+document.querySelectorAll('[data-toast]').forEach(button => {
+  button.onclick = () => showToast(button.dataset.toast);
+});
+document.querySelectorAll('[data-project-step]').forEach(button => {
+  button.onclick = () => navigateToProjectStep(button.dataset.projectStep);
+});
+document.getElementById('saveProject').onclick = () => {
+  persistWorkflow();
+  showToast(storageAvailable ? '演示进度已保存到当前浏览器' : '当前浏览器无法保存本地进度');
+};
+document.getElementById('addShootEvidence').onclick = () => {
+  if (workflow.evidenceReady) return;
+  workflow.evidenceReady = true;
+  workflowEvent('负责人添加示例补拍、尺寸、材质与功能镜头记录。');
+  render();
+};
+document.getElementById('recheckEvidence').onclick = () => {
+  if (!workflow.evidenceReady) return;
+  workflowEvent('补拍资料检查完成，进入商品事实核对参数、来源与文案。');
+  navigateToProjectStep('facts');
+};
+document.getElementById('factsAcknowledged').onchange = event => {
+  workflow.factsAcknowledged = event.target.checked;
+  if (!event.target.checked) {
+    workflow.factsConfirmed = false;
+    workflow.creativeConfirmed = false;
+    workflow.creativeAcknowledged = false;
+    invalidateProduction();
+    workflowEvent('负责人撤回商品事实确认，后续审批待重新确认。');
+  }
+  persistWorkflow();
+  render();
+};
+document.getElementById('confirmFacts').onclick = () => {
+  if (!workflow.evidenceReady || !workflow.factsAcknowledged) return;
+  if (!workflow.factsConfirmed) {
+    workflow.factsConfirmed = true;
+    workflowEvent('负责人确认示例商品事实、SKU 与文案，排除待验证稳定性卖点。');
+  }
+  navigateToProjectStep('creative');
+};
+document.querySelectorAll('[data-direction]').forEach(button => {
+  button.onclick = () => {
+    if (workflow.direction === button.dataset.direction) return;
+    workflow.direction = button.dataset.direction;
+    workflow.creativeAcknowledged = false;
+    workflow.creativeConfirmed = false;
+    invalidateProduction();
+    workflowEvent('负责人选择' + directionNames[workflow.direction] + '，样稿与后续制作待重新确认。');
+    render();
+  };
+});
+document.getElementById('creativeAcknowledged').onchange = event => {
+  workflow.creativeAcknowledged = event.target.checked;
+  if (!event.target.checked) {
+    workflow.creativeConfirmed = false;
+    invalidateProduction();
+    workflowEvent('负责人撤回样稿确认，后续制作审批失效。');
+  }
+  persistWorkflow();
+  render();
+};
+document.getElementById('confirmCreative').onclick = () => {
+  if (!workflow.factsConfirmed || !workflow.creativeAcknowledged) return;
+  if (!workflow.creativeConfirmed) {
+    workflow.creativeConfirmed = true;
+    workflowEvent('负责人确认' + directionNames[workflow.direction] + '样稿、主图清单和实拍分镜。');
+  }
+  navigateToProjectStep('batch');
+};
+document.getElementById('budgetAcknowledged').onchange = event => {
+  workflow.budgetAcknowledged = event.target.checked;
+  persistWorkflow();
+  render();
+};
+document.getElementById('serviceAcknowledged').onchange = event => {
+  workflow.serviceAcknowledged = event.target.checked;
+  persistWorkflow();
+  render();
+};
+document.getElementById('startBatch').onclick = () => {
+  if (workflow.generation !== 'idle' || !workflow.creativeConfirmed || !workflow.budgetAcknowledged || !workflow.serviceAcknowledged) return;
+  workflow.budgetConfirmed = true;
+  workflowEvent('负责人模拟确认批量范围、费用 ¥18.60、预计 20 分钟及计划服务。');
+  startGeneration(false);
+};
+document.getElementById('revisionTarget').onchange = event => {
+  workflow.revisionTarget = event.target.value;
+  persistWorkflow();
+};
+document.getElementById('revisionNote').oninput = event => {
+  workflow.revisionNote = event.target.value;
+  persistWorkflow();
+};
+document.getElementById('submitRevision').onclick = () => {
+  if (workflow.generation !== 'done' || workflow.revisions >= 2) return;
+  const note = workflow.revisionNote.trim();
+  if (!note) {
+    showToast('请先填写修改要求');
+    document.getElementById('revisionNote').focus();
+    return;
+  }
+  const target = outputItems.find(item => item.id === workflow.revisionTarget);
+  if (!target) return;
+  workflow.revisions += 1;
+  workflow.reviews[target.id] = false;
+  workflow.finalAcknowledged = false;
+  workflow.finalApproved = false;
+  workflow.exported = false;
+  workflowEvent('提交修改 · ' + target.name + ' · 第 ' + workflow.revisions + ' 轮 · ' + note);
+  workflow.revisionNote = '';
+  startGeneration(true);
+};
+document.getElementById('finalAcknowledged').onchange = event => {
+  workflow.finalAcknowledged = event.target.checked;
+  if (!event.target.checked) {
+    workflow.finalApproved = false;
+    workflow.exported = false;
+  }
+  persistWorkflow();
+  updateReviewApproval();
+  updateProjectNavigation();
+};
+document.getElementById('approveFinal').onclick = () => {
+  if (workflow.generation !== 'done' || !workflow.finalAcknowledged || !outputItems.every(item => workflow.reviews[item.id])) return;
+  if (!workflow.finalApproved) {
+    workflow.finalApproved = true;
+    workflowEvent('负责人逐项确认全部 13 项演示成品，开放素材交付。');
+  }
+  navigateToProjectStep('delivery');
+};
+document.getElementById('exportPackage').onclick = exportDemoPackage;
+document.getElementById('deliveryHome').onclick = () => navigateTo('home');
+document.getElementById('closeAssetPreview').onclick = () => document.getElementById('assetPreview').close();
+document.querySelectorAll('.direction').forEach(direction => {
+  direction.onclick = () => {
+    document.querySelectorAll('.direction').forEach(item => item.classList.remove('selected'));
+    direction.classList.add('selected');
+    showToast('已选择：' + direction.querySelector('strong').textContent);
+  };
+});
+document.getElementById('prev').onclick = () => switchTo(-1);
+document.getElementById('next').onclick = () => switchTo(1);
+document.getElementById('prev').setAttribute('aria-label', '上一个演示页面');
+document.getElementById('next').setAttribute('aria-label', '下一个演示页面');
+document.addEventListener('keydown', event => {
+  if (document.querySelector('dialog[open]') || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
+  if (document.activeElement.closest('.project-table-scroll')) return;
+  if (event.key === 'ArrowLeft') switchTo(-1);
+  if (event.key === 'ArrowRight') switchTo(1);
+});
+const generationConnection = document.getElementById('generationConnection');
+const generationStatus = document.getElementById('generationConnectionStatus');
+const generationRetry = document.getElementById('retryGenerationConnection');
+const generationEntries = document.querySelectorAll('.generation-entry');
+const generationTarget = new URL(location.protocol === 'file:' ? 'http://127.0.0.1:8765/generation' : '/generation', location.href);
+let generationConnecting = false;
+
+function generationLauncherPath() {
+  if (location.protocol !== 'file:') return '.\\ops\\启动生图工作台.cmd';
+  const url = new URL('../ops/启动生图工作台.cmd', location.href);
+  return decodeURIComponent(url.pathname).replace(/^\/([A-Za-z]:)/, '$1').replaceAll('/', '\\');
+}
+
+async function openGenerationWorkbench() {
+  if (generationConnecting) return;
+  generationConnecting = true;
+  generationRetry.disabled = true;
+  generationEntries.forEach(link => link.setAttribute('aria-busy', 'true'));
+  generationStatus.textContent = '正在连接生图服务，请稍候。';
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 3000);
+  try {
+    const healthUrl = new URL('/api/health', generationTarget);
+    const response = await fetch(healthUrl, {signal: controller.signal, credentials: 'omit', cache: 'no-store'});
+    if (!response.ok) throw new Error('Service unavailable');
+    const health = await response.json();
+    if (health.service !== 'jd-visual-generation' || health.status !== 'ok') throw new Error('Unexpected service');
+    generationStatus.textContent = '生图服务已连接，正在打开工作台。';
+    location.assign(generationTarget.href);
+  } catch {
+    generationStatus.textContent = '暂时无法连接生图服务。请先启动下方文件；若启动窗口已退出，请重新启动并查看窗口中的错误信息。';
+    document.getElementById('generationLauncherPath').textContent = generationLauncherPath();
+    if (!generationConnection.open) generationConnection.showModal();
+  } finally {
+    window.clearTimeout(timeout);
+    generationConnecting = false;
+    generationRetry.disabled = false;
+    generationEntries.forEach(link => link.removeAttribute('aria-busy'));
+  }
+}
+
+generationEntries.forEach(link => {
+  link.href = generationTarget.href;
+  link.onclick = event => {
+    event.preventDefault();
+    openGenerationWorkbench();
+  };
+});
+generationRetry.onclick = openGenerationWorkbench;
+document.getElementById('closeGenerationConnection').onclick = () => generationConnection.close();
+document.getElementById('copyGenerationLauncher').onclick = async () => {
+  const path = document.getElementById('generationLauncherPath');
+  try {
+    await navigator.clipboard.writeText(path.textContent);
+    generationStatus.textContent = '启动文件路径已复制。可粘贴到文件资源管理器地址栏打开。';
+  } catch {
+    const range = document.createRange();
+    range.selectNodeContents(path);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    generationStatus.textContent = '启动文件路径已选中，请按 Ctrl+C 复制。';
+  }
+};
+window.addEventListener('popstate', render);
+if (['running', 'revising'].includes(workflow.generation)) {
+  generationTimer = window.setInterval(updateGenerationProgress, 250);
+}
+render();
+</script>
+</body>
+</html>
