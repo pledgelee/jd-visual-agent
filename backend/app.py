@@ -380,7 +380,8 @@ def create_app() -> FastAPI:
     def list_authorizations(project_id: uuid.UUID, request: Request):
         if not server:
             raise HTTPException(403, "本机模式不提供正式调用授权")
-        access = enforce(request, "authorization.read", {"project_id": project_id})
+        resource = {"project_id": project_id}
+        access = enforce(request, "authorization.read", resource)
         authorizations = store.project_authorizations(store_id=str(access.store_id), project_id=str(project_id))
         if authorizations is None:
             raise HTTPException(404, "项目不存在")
@@ -402,7 +403,9 @@ def create_app() -> FastAPI:
                 elif (authorization["used_calls"] >= authorization["max_calls"]
                       or authorization["used_images"] + safe_scope.get("count", 1) > authorization["max_images"]):
                     authorization["status"] = "exhausted"
-        return {"authorizations": authorizations, "allowed_actions": ["authorization.read", "approval.budget"]}
+        actions, _ = allowed_actions(access, resource)
+        return {"authorizations": authorizations,
+                "allowed_actions": [action for action in ("authorization.read", "approval.budget") if action in actions]}
 
     @app.post("/api/projects/{project_id}/authorizations/{authorization_id}/revoke", dependencies=[Depends(require_schema)])
     def revoke_authorization(project_id: uuid.UUID, authorization_id: uuid.UUID, request: Request):

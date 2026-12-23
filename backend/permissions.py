@@ -79,9 +79,10 @@ def require_permission(actor, action: str, resource: Any = None):
 
     project_id = _project_id(resource)
     project_actions = {"project.read", "job.read", "job.create", "job.cancel", "job.recover",
-                       "asset.read", "asset.download", "asset.upload", "review.submit", "delivery.download"}
+                       "asset.read", "asset.download", "asset.upload", "review.submit", "delivery.download",
+                       "authorization.read"}
     owner_actions = {"approval.final", "approval.adopt", "approval.budget", "approval.resolve",
-                     "project.manage", "authorization.read", "billing.read", "billing.export", "member.manage"}
+                     "project.manage", "billing.read", "billing.export", "member.manage"}
     if action in owner_actions and actor.role != "owner":
         raise PermissionDenied(403, "access_denied", "仅店铺负责人可执行此操作", "owner_required")
     if action in project_actions:
@@ -113,4 +114,9 @@ def allowed_actions(actor, resource: Any = None) -> tuple[list[str], dict[str, s
                     "authorization.read", "billing.read"]
         return actions, {}
     actions += ["review.submit"]
-    return actions, {action: "owner_required" for action in ("project.manage", "approval.budget", "authorization.read")}
+    reasons = {"project.manage": "owner_required", "approval.budget": "owner_required"}
+    if project_id is not None:
+        actions.append("authorization.read")
+    else:
+        reasons["authorization.read"] = "project_required"
+    return actions, reasons

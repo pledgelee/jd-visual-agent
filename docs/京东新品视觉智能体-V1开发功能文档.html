@@ -342,10 +342,16 @@ tr:last-child td{border-bottom:0}
 <td>不适用</td>
 </tr>
 <tr>
-<td>批准探索、工作台及正式调用额度</td>
+<td>批准或撤回探索、工作台及正式调用授权</td>
 <td>可</td>
 <td>提交申请</td>
 <td>不适用</td>
+</tr>
+<tr>
+<td>查看调用授权摘要</td>
+<td>全店</td>
+<td>所属项目</td>
+<td>任务所需授权</td>
 </tr>
 <tr>
 <td>批准范围内启动、失败项重试、局部重做及修改</td>
@@ -1393,7 +1399,7 @@ tr:last-child td{border-bottom:0}
 <li><strong>策略实现</strong>　建立统一 require_permission(actor, action, resource)，覆盖项目、资产、审批、生成、费用、交付和管理操作。身份只读服务端会话，Worker 使用独立服务身份。</li>
 <li><strong>审批权限</strong>　四类最终确认、冲突裁决、排除、额度批准等按权限矩阵校验。运营初审记录与负责人采纳结果分开，禁止通过写审核字段代替采纳。</li>
 <li><strong>后台授权</strong>　任务冻结审批、范围、参数、预算与有效条件。浏览器关闭或用户退出后，按已确认规则继续批准范围内任务，授权撤销、到期、超范围或超额度阻止新调用。</li>
-<li><strong>接口接入</strong>　列表和详情都校验对象权限，签发上传/下载入口前同样校验。现有 /api/jobs、/api/assets、/api/models 接入真实权限，不能保留绕过项目审批的正式调用入口。</li>
+<li><strong>接口接入</strong>　列表和详情都校验对象权限，签发上传/下载入口前同样校验。项目运营可读取所属项目的调用授权摘要，负责人创建和撤回授权。现有 /api/jobs、/api/assets、/api/models 接入真实权限，不能保留绕过项目审批的正式调用入口。</li>
 <li><strong>前端</strong>　使用服务端返回的 allowed_actions 展示按钮，同时显示不可操作原因。敏感管理动作按配置要求重认证。</li>
 <li><strong>验收</strong>　直接构造其他项目 ID、伪造角色/审批人、重复用撤销会话等均失败。已批准后台任务不因前端关闭被取消。覆盖 <a href="#ac-02">AC-02</a>、<a href="#ac-03">AC-03</a>、<a href="#ac-11">AC-11</a>、<a href="#ac-16">AC-16</a>、<a href="#ac-27">AC-27</a>、<a href="#ac-37">AC-37</a>、<a href="#ac-39">AC-39</a>、<a href="#ac-40">AC-40</a>。</li>
 </ol>
@@ -2786,7 +2792,7 @@ tr:last-child td{border-bottom:0}
 <tr>
 <td><code>GET /api/projects</code></td>
 <td>会话</td>
-<td>负责人返回店铺项目，运营只返回 active 成员项目。可见项目的负责人及运营均获得 <code>job.create</code>、<code>job.cancel</code> 和 <code>asset.upload</code>。运营的项目管理、预算授权和授权读取拒绝原因为 <code>owner_required</code>。</td>
+<td>负责人返回店铺项目，运营只返回 active 成员项目。可见项目的负责人及运营均获得 <code>job.create</code>、<code>job.cancel</code>、<code>asset.upload</code> 和 <code>authorization.read</code>。运营的项目管理和预算授权拒绝原因为 <code>owner_required</code>。</td>
 <td>401</td>
 </tr>
 <tr>
@@ -2815,15 +2821,15 @@ tr:last-child td{border-bottom:0}
 </tr>
 <tr>
 <td><code>POST /api/projects/{id}/authorizations</code></td>
-<td><code>provider_id</code>、<code>model</code>、<code>modality</code>、<code>operation</code>、<code>size</code>、<code>quality</code>、<code>max_calls</code>、<code>max_images</code>、未来 <code>expires_at</code>。编辑授权在 <code>scope.reference_asset_id</code> 指定批准的参考图。<code>scope.count</code> 可冻结每次调用的张数。</td>
+<td>负责人提交 <code>provider_id</code>、<code>model</code>、<code>modality</code>、<code>operation</code>、<code>size</code>、<code>quality</code>、<code>max_calls</code>、<code>max_images</code>、未来 <code>expires_at</code>。编辑授权在 <code>scope.reference_asset_id</code> 指定批准的参考图。<code>scope.count</code> 可冻结每次调用的张数。</td>
 <td>负责人批准的冻结授权 ID、额度和有效期</td>
 <td>403/422</td>
 </tr>
 <tr>
 <td><code>GET /api/projects/{id}/authorizations</code></td>
-<td>当前店铺负责人</td>
-<td><code>{authorizations, allowed_actions}</code>，按批准时间倒序返回指定项目的授权</td>
-<td>401 未登录，403 运营或本机模式，404 项目不存在或不在当前店铺</td>
+<td>当前店铺负责人或该项目的 active 运营成员</td>
+<td><code>{authorizations, allowed_actions}</code>，按批准时间倒序返回指定店铺和项目的授权</td>
+<td>401 未登录，403 运营缺少有效项目成员身份或本机模式，404 负责人请求的项目不存在或不在当前店铺</td>
 </tr>
 <tr>
 <td><code>POST /api/projects/{id}/authorizations/{authorization_id}/revoke</code></td>
@@ -2863,9 +2869,9 @@ tr:last-child td{border-bottom:0}
 </tr>
 </tbody>
 </table></div>
-<p>授权列表的 <code>allowed_actions</code> 为 <code>["authorization.read", "approval.budget"]</code>。<code>authorizations</code> 每项返回 UUID 字符串 <code>id</code>、<code>project_id</code>，字符串 <code>provider_id</code>、<code>model</code>、<code>modality</code>、<code>operation</code>、<code>size</code>、<code>quality</code>，整数 <code>max_calls</code>、<code>used_calls</code>、<code>max_images</code>、<code>used_images</code>，带时区的 ISO 8601 <code>expires_at</code>，以及 <code>status</code> 和 <code>scope</code>。<code>status</code> 为 <code>approved</code>、<code>revoked</code>、<code>expired</code> 或 <code>exhausted</code>。后两种在读取时根据有效期及剩余额度计算。<code>scope</code> 仅返回有效的可选字段 <code>count</code>（整数）与 <code>reference_asset_id</code>（UUID 字符串）。同店无授权的项目返回空数组，成员身份不能替代负责人权限。</p>
+<p>授权列表的 <code>allowed_actions</code> 对负责人为 <code>["authorization.read", "approval.budget"]</code>，对 active 项目运营为 <code>["authorization.read"]</code>。<code>authorizations</code> 每项返回 UUID 字符串 <code>id</code>、<code>project_id</code>，字符串 <code>provider_id</code>、<code>model</code>、<code>modality</code>、<code>operation</code>、<code>size</code>、<code>quality</code>，整数 <code>max_calls</code>、<code>used_calls</code>、<code>max_images</code>、<code>used_images</code>，带时区的 ISO 8601 <code>expires_at</code>，以及 <code>status</code> 和 <code>scope</code>。<code>status</code> 为 <code>approved</code>、<code>revoked</code>、<code>expired</code> 或 <code>exhausted</code>。后两种在读取时根据有效期及剩余额度计算。<code>scope</code> 仅返回有效的可选字段 <code>count</code>（整数）与 <code>reference_asset_id</code>（UUID 字符串）。可见项目没有授权时返回空数组。</p>
 <p>正式任务重放须由原请求人提交，且请求人仍能访问原项目。服务端比较归一化后的调用方字段及原任务的项目和授权绑定。同一请求返回原任务当前状态，即使授权后来撤回或用尽。重放无需再次排队或占用额度。复用幂等键但更改提示词、模型、项目、授权等字段时返回 409，响应不包含原任务。</p>
-<p>已登录的请求人在可访问项目提交新任务时，缺少授权、授权失效、范围不匹配或额度不足会返回 403。项目审计写入一条 <code>permission_denied</code>，使用 <code>authorization_invalid</code> 错误码及与响应 <code>X-Request-ID</code> 相同的服务端编号。运营访问授权列表而被拒绝时记录 <code>access_denied</code>。拒绝审计仅记录店铺、请求人、项目和允许的事件字段。</p>
+<p>已登录的请求人在可访问项目提交新任务时，缺少授权、授权失效、范围不匹配或额度不足会返回 403。项目审计写入一条 <code>permission_denied</code>，使用 <code>authorization_invalid</code> 错误码及与响应 <code>X-Request-ID</code> 相同的服务端编号。运营因缺少有效项目成员身份而被拒绝读取授权列表时记录 <code>project_access_denied</code>。运营尝试创建或撤回授权时返回 403 并记录 <code>access_denied</code>。拒绝审计仅记录店铺、请求人、同店项目和允许的事件字段。</p>
 <p>Worker 使用独立服务身份。每次新提交按持久化任务复核授权范围并占用额度，进入供应商适配器前在派发锁内再次核对任务、授权和参考图归属。确认在调用前拒绝时，同一事务将任务置为失败、归还已占用的调用及图片额度并记录授权拒绝审计。负责人退出浏览器后，有效授权继续执行。已派发任务沿原请求保存和轮询，结果不明时保留额度待核对。拒绝审计记录服务端 request_id 和错误码。</p><h2 id="doc-decisions">重要决策</h2>
 <p>六项负责人决定于 2026-12-22 确认。具体取舍与影响见 <a href="adr/README.md">ADR 索引</a>。目标架构和配置初值见 <a href="#doc-architecture">ARCHITECTURE.md</a>。</p>
 
@@ -2995,7 +3001,7 @@ tr:last-child td{border-bottom:0}
 <li><a href="#t-31">T-31</a>/<a href="#t-26">T-26</a> 候选包含数据库迁移、独立 Web/Worker、就绪诊断、内部存储路由、任务恢复围栏和受权限控制的事件查询与导出。</li>
 <li><a href="#t-02">T-02</a> 候选包含负责人初始化、密码散列、可撤销会话、CSRF、登录限流、一次性邀请码与重置码、成员停用门禁、待办转交、负责人双人移交及本机恢复程序。</li>
 <li><a href="#t-03">T-03</a> 已实现 <code>0009_permissions.sql</code> 项目/成员/审批/调用授权表、统一 <code>require_permission</code> 策略、项目读写与私有资源范围、运营初审和负责人采纳分离、冻结授权、Worker 派发复核、拒绝审计和授权列表 API。<a href="#t-03">T-03</a> 工作台选择项目、批准授权、受限提交和授权状态反馈通过 Edge 验收。</li>
-<li>合并候选的 <strong>102 项应用测试</strong>在隔离 PostgreSQL 17.12 和 S3Proxy 4.3.0 上通过，9 项 Windows 启动器测试通过。十项补充故障注入覆盖派发 fencing、迟到回执、轮询恢复、S3 资产意图与运行授权；八种独立进程场景覆盖空库/旧库迁移、同步保存恢复、缓存丢失、缓存写入失败、异步轮询、未知结果和依赖健康降级。</li>
+<li>合并候选的 <strong>103 项应用测试</strong>在隔离 PostgreSQL 17.12 和 S3Proxy 4.3.0 上通过，9 项 Windows 启动器测试通过。十项补充故障注入覆盖派发 fencing、迟到回执、轮询恢复、S3 资产意图与运行授权；八种独立进程场景覆盖空库/旧库迁移、同步保存恢复、缓存丢失、缓存写入失败、异步轮询、未知结果和依赖健康降级。</li>
 <li><a href="#t-02">T-02</a> 真实账号 Edge HTTPS 验收和 <a href="#t-03">T-03</a> owner/operator workbench Edge 验收通过。受限 PostgreSQL 迁移/运行/恢复角色（空库和旧库）、锁定前端构建与 Nginx 回环代理测试通过。工作台浏览器场景、进程恢复和角色复跑命令见<a href="../scripts/testing/README.md">隔离测试说明</a>。文档链接检查计数 32 项工单、195 步、44 个验收场景和 67 个旧工单锚点。</li>
 <li>目标主机持续运行、正式 MinIO 桶策略和 TLS、数据库/公开桶/私有桶/配置/响应缓存协调恢复、<a href="#t-01">T-01</a>/<a href="#t-25">T-25</a>/<a href="#t-27">T-27</a>/<a href="#t-32">T-32</a> 跨域联调、真实供应商费用对账、<a href="#ac-43">AC-43</a> 双设备正式站点验收及 <a href="#ac-36">AC-36</a> 实物首测仍待后续实现或现场验收。</li>
 </ul>
@@ -3004,7 +3010,7 @@ tr:last-child td{border-bottom:0}
 <li><strong><a href="#t-31">T-31</a></strong>　迁移 <code>0001</code> 至 <code>0008</code> 在空库和合成旧库通过。隔离进程联调用真实 PostgreSQL、S3Proxy 和模拟供应商分别重启 Web 与 Worker，验证原任务、远程编号、回执审计和产物恢复。恢复缓存丢失时保留待核对，已知异步编号只轮询原任务，资产意图可重试对账。进程场景见<a href="../scripts/testing/README.md#t-31-进程联调">本机联调记录</a>。</li>
 <li><strong><a href="#t-26">T-26</a></strong>　事务审计、事件筛选、私有导出和内部诊断基础已实现。隔离数据库验证业务回滚、脱敏、店铺与项目范围、查询筛选及导出重认证守卫。<a href="#t-03">T-03</a> 项目权限、<a href="#t-27">T-27</a> 费用账本和 <a href="#t-32">T-32</a> 文件边界到位后还需联调业务事件与收费关联。</li>
 <li><strong><a href="#t-02">T-02</a></strong>　初始化、邀请/重置、登录会话、成员处置、负责人移交和页面入口已通过隔离数据库与 Edge HTTPS 验收。<a href="#t-25">T-25</a> 真实待办登记以及通知、审批、交接功能到位后再完成 <a href="#ac-44">AC-44</a> 跨模块场景。</li>
-<li><strong><a href="#t-03">T-03</a></strong>　负责人可创建项目、维护运营成员、提交负责人授权并撤回。运营只读参与项目，初审和负责人采纳写入不同审批记录。正式任务绑定服务端冻结授权，Worker 在派发锁内复核授权范围和撤回/过期状态，确认未派发时释放额度，已派发工作在负责人退出后继续。跨项目拒绝、伪造审批人、撤销会话、未批准任务变更、私有参考素材归属、授权撤回/过期、同请求重放和受保护详情读取由隔离测试与 <a href="../scripts/testing/README.md#t-03-工作台浏览器联调">Edge 验收驱动</a>覆盖。<a href="#t-01">T-01</a> 完整项目领域、<a href="#t-25">T-25</a> 待办、<a href="#t-27">T-27</a> 费用账本、<a href="#t-32">T-32</a> 文件生命周期和 <a href="#ac-11">AC-11</a>/16/27/37/39/40 的全业务流程仍需后续联调。</li>
+<li><strong><a href="#t-03">T-03</a></strong>　负责人可创建项目、维护运营成员、提交负责人授权并撤回。运营只读参与项目，可查看所属项目的调用授权摘要。初审和负责人采纳写入不同审批记录。正式任务绑定服务端冻结授权，Worker 在派发锁内复核授权范围和撤回/过期状态，确认未派发时释放额度，已派发工作在负责人退出后继续。跨项目拒绝、伪造审批人、撤销会话、未批准任务变更、私有参考素材归属、授权撤回/过期、同请求重放和受保护详情读取由隔离测试与 <a href="../scripts/testing/README.md#t-03-工作台浏览器联调">Edge 验收驱动</a>覆盖。<a href="#t-01">T-01</a> 完整项目领域、<a href="#t-25">T-25</a> 待办、<a href="#t-27">T-27</a> 费用账本、<a href="#t-32">T-32</a> 文件生命周期和 <a href="#ac-11">AC-11</a>/16/27/37/39/40 的全业务流程仍需后续联调。</li>
 <li><strong>验收边界</strong>　上述证据均来自本机隔离数据库、S3Proxy、合成供应商和临时证书。正式 MinIO 桶策略、目标服务器 TLS、持续运行与实际协调备份恢复仍待现场验证，真实付费供应商未用于回归。</li>
 </ul>
 

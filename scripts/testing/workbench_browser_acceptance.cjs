@@ -164,9 +164,9 @@ async function scenario(browser) {
   await openWorkbench(operator);
   assert.deepEqual(await readProjectOptions(operator), ["请选择项目", "已加入项目"]);
   await field(operator, "选择项目").selectOption(joined);
-  await operator.locator("#authorizationHint").filter({ hasText: "仅店铺负责人可执行此操作" }).waitFor();
-  assert.equal(await field(operator, "选择授权").isVisible(), false);
-  await direct(operator, "GET", `/api/projects/${joined}/authorizations`, 403);
+  const emptyAuthorizations = await direct(operator, "GET", `/api/projects/${joined}/authorizations`, 200);
+  assert.deepEqual(emptyAuthorizations.allowed_actions, ["authorization.read"]);
+  assert.deepEqual(emptyAuthorizations.authorizations, []);
 
   await field(operator, "服务商").selectOption("qa-simulated");
   await field(operator, "生成方式").selectOption("edit");
@@ -223,6 +223,10 @@ async function scenario(browser) {
   const listing = await direct(owner, "GET", path, 200);
   assert.deepEqual(listing.allowed_actions, ["authorization.read", "approval.budget"]);
   assert.equal(listing.authorizations[0].id, approved.id);
+  const operatorListing = await direct(operator, "GET", path, 200);
+  assert.deepEqual(operatorListing.allowed_actions, ["authorization.read"]);
+  assert.deepEqual(operatorListing.authorizations.map(grant => grant.id), [approved.id]);
+  await direct(operator, "POST", `${path}/${approved.id}/revoke`, 403);
   const summary = owner.locator("#authorizationSummary");
   await summary.getByText(approved.id, { exact: true }).waitFor();
   for (const label of ["模型", "尺寸", "质量", "调用上限", "图片上限", "到期时间"]) {
