@@ -13,6 +13,7 @@ Environment=PYTHONUNBUFFERED=1
 StateDirectory=jd-visual
 StateDirectoryMode=0700
 UMask=0077
+ExecStartPre=/usr/bin/test -s /srv/jd-visual/current/frontend/dist/index.html
 ExecStart=/srv/jd-visual/current/.venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8765 --forwarded-allow-ips 127.0.0.1 --timeout-graceful-shutdown 30
 Restart=on-failure
 RestartSec=5s
