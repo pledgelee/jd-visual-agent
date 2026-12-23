@@ -88,9 +88,9 @@ npm.cmd --prefix frontend run build
 & $py -X utf8 -B $fixture --pg-bin $pg --deployment-roles -- $py -X utf8 -B -m scripts.testing.deployment_proxy --nginx $nginx --openssl $openssl
 ```
 
-## T-02 ÕËºÅä¯ÀÀÆ÷Áªµ÷
+## T-02 è´¦å·æµè§ˆå™¨è”è°ƒ
 
-ÏÈÔÚ²Ö¿â¸ùÄ¿Â¼¹¹½¨Ç°¶Ë¡£Ê¹ÓÃÉÏ½ÚµÄ `$py`¡¢`$pg` ºÍ `$fixture`£¬½« `$browser` Ö¸ÏòÒÑ°²×°µÄ Chrome »ò Edge¡£ÔËĞĞĞèÒª PATH ÖĞµÄ Node.js ºÍ OpenSSL¡£
+å…ˆåœ¨ä»“åº“æ ¹ç›®å½•æ„å»ºå‰ç«¯ã€‚ä½¿ç”¨ä¸ŠèŠ‚çš„ `$py`ã€`$pg` å’Œ `$fixture`ï¼Œå°† `$browser` æŒ‡å‘å·²å®‰è£…çš„ Chrome æˆ– Edgeã€‚è¿è¡Œéœ€è¦ PATH ä¸­çš„ Node.js å’Œ OpenSSLã€‚
 
 ```powershell
 npm.cmd --prefix frontend ci
@@ -99,4 +99,4 @@ $browser = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
 & $py -X utf8 -B $fixture --pg-bin $pg -- $py -X utf8 -B -m scripts.testing.account_browser_acceptance --browser $browser
 ```
 
-½Å±¾ÔÚÁÙÊ±Êı¾İ¿âÓ¦ÓÃÇ¨ÒÆ£¬ÓÉ TestClient ¼ì²éÕ¾µãÈë¿ÚºÍ¾²Ì¬×ÊÔ´£¬ÔÙÆô¶¯Ö»¼àÌı»Ø»·µØÖ·µÄ HTTPS Ó¦ÓÃ¡£ä¯ÀÀÆ÷Í¨¹ı¹¹½¨ºóµÄÒ³ÃæÖ´ĞĞÕËºÅ²Ù×÷²¢ºË¶ÔÊµ¼Ê HTTP ×´Ì¬¡¢Ğ´ÈëÕıÎÄ¡¢Cookie¡¢´ı°ì¹éÊô¼°»á»°³·ÏúºóµÄÒ³ÃæÌø×ª¡£
+è„šæœ¬åœ¨ä¸´æ—¶æ•°æ®åº“åº”ç”¨è¿ç§»ï¼Œç”± TestClient æ£€æŸ¥ç«™ç‚¹å…¥å£å’Œé™æ€èµ„æºï¼Œå†å¯åŠ¨åªç›‘å¬å›ç¯åœ°å€çš„ HTTPS åº”ç”¨ã€‚æµè§ˆå™¨é€šè¿‡æ„å»ºåçš„é¡µé¢æ‰§è¡Œè´¦å·æ“ä½œå¹¶æ ¸å¯¹å®é™… HTTP çŠ¶æ€ã€å†™å…¥æ­£æ–‡ã€Cookieã€å¾…åŠå½’å±åŠä¼šè¯æ’¤é”€åçš„é¡µé¢è·³è½¬ã€‚
