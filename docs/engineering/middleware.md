@@ -1,6 +1,6 @@
 # 京东新品视觉智能体｜V1 中间件访问与运维
 
-**开发环境和现有服务**　PostgreSQL 和 MinIO 已独立部署。本机生图服务已使用任务与素材表。本文介绍开发访问和维护，正式应用的部署及隔离要求见 [ADR-0005](adr/0005-public-private-storage.md) 和 [ADR-0006](adr/0006-deployment.md)。架构取舍见 [V1 架构方案](./京东新品视觉智能体-V1架构方案.md)。
+**开发环境和现有服务**　PostgreSQL 和 MinIO 已独立部署。本机生图服务已使用任务与素材表。本文介绍开发访问和维护，正式应用的部署及隔离要求见 [ADR-0005](../adr/0005-public-private-storage.md) 和 [ADR-0006](../adr/0006-deployment.md)。技术架构见[开发规范第 20.1 节](../ARCHITECTURE.md#architecture)。
 
 ## 接手智能体先看这里
 
@@ -16,7 +16,7 @@ python -B .\ops\jd_visual_access.py check
 
 ### 让本地程序自动连接
 
-用 [访问助手](../ops/jd_visual_access.py) 的 `run` 子命令启动受信任的本地程序。它在该程序运行期间维持隧道，并把连接参数注入子进程。端口动态分配，应用要读取环境变量。下面的示例需要本机另有 PostgreSQL 客户端 `psql`，日常检查直接用 `check` 即可。
+用 [访问助手](../../ops/jd_visual_access.py) 的 `run` 子命令启动受信任的本地程序。它在该程序运行期间维持隧道，并把连接参数注入子进程。端口动态分配，应用要读取环境变量。下面的示例需要本机另有 PostgreSQL 客户端 `psql`，日常检查直接用 `check` 即可。
 
 ```powershell
 python -B .\ops\jd_visual_access.py run psql -X -c "SELECT current_database(), current_user"
@@ -31,8 +31,8 @@ python -B .\ops\jd_visual_access.py run psql -X -c "SELECT current_database(), c
 
 ## 人工访问与账号
 
-1. 在资源管理器中双击 [连接中间件.cmd](../ops/连接中间件.cmd)。等窗口显示 `[Ready] MinIO http://127.0.0.1:29001/login`，保持窗口打开，可以最小化。用完关闭该窗口即可断开。
-2. 双击 [查看中间件账号.cmd](../ops/查看中间件账号.cmd)，或运行 `python -B .\ops\jd_visual_access.py credentials`。在本机窗口选择对应账号，点击「显示 / 隐藏」查看密码。窗口会在 90 秒后关闭。请勿将明文发给智能体。
+1. 在资源管理器中双击 [连接中间件.cmd](../../ops/连接中间件.cmd)。等窗口显示 `[Ready] MinIO http://127.0.0.1:29001/login`，保持窗口打开，可以最小化。用完关闭该窗口即可断开。
+2. 双击 [查看中间件账号.cmd](../../ops/查看中间件账号.cmd)，或运行 `python -B .\ops\jd_visual_access.py credentials`。在本机窗口选择对应账号，点击「显示 / 隐藏」查看密码。窗口会在 90 秒后关闭。请勿将明文发给智能体。
 3. 在浏览器打开 [MinIO 登录页](http://127.0.0.1:29001/login)，填写 `<对象存储用户>` 和账号窗口中 MinIO 一栏的密码，点击「Login」。进入 `jd-visual-v1` 存储桶。数据库可用 DBeaver、DataGrip 等客户端。
 
 双击入口使用 Windows 自带的 OpenSSH 保持连接，Python 仅在连接时校验本机配置并通过 OpenSSH 密码提示传递隧道凭据。请将 `ops` 目录里的脚本放在一起，无需单独打开 `jd_askpass.cmd`。仅本机地址使用 HTTP，跨网络传输仍经过 SSH。原有 Python `tunnel` 命令使用另一套转发方式，本机曾多次异常退出，人工登录请使用上述双击入口。
@@ -75,7 +75,7 @@ python -B .\ops\jd_visual_access.py run psql -X -c "SELECT current_database(), c
 
 连接地址及账号标识由 `%LOCALAPPDATA%\JDVisualV1\middleware.json` 提供。下文的项目主机、隧道用户、数据库用户与对象存储用户均指该文件的对应值。凭据单独加密保存。已配置的电脑保留原设置。
 
-新电脑先把[示例](../config/middleware.example.json)复制到上述用户目录，文件名改为 `middleware.json`，由管理员通过受控渠道提供四个连接参数。示例域名不能用于连接。仅在该机器首次配置时执行下方 setup，输入已安全交付的密码。启动器校验固定主机公钥指纹。
+新电脑先把[示例](../../config/middleware.example.json)复制到上述用户目录，文件名改为 `middleware.json`，由管理员通过受控渠道提供四个连接参数。示例域名不能用于连接。仅在该机器首次配置时执行下方 setup，输入已安全交付的密码。启动器校验固定主机公钥指纹。
 
 
 - 三份应用级凭据分别保存在 `%LOCALAPPDATA%\JDVisualV1\` 的 `tunnel.dpapi`、`pg_app.dpapi`、`minio_app.dpapi`。Windows DPAPI 按当前用户加密。该目录的 `known_hosts` 固定主机公钥。项目仓库不保存密码。能以同一 Windows 用户身份运行代码的程序也可能读取这些凭据，请只运行受信任的工具。

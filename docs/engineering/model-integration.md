@@ -4,7 +4,7 @@
 
 2026-12-22 修正原型的生图入口。点击后先检查服务身份与连接状态，连接失败时在原型内显示启动文件路径、复制和重试按钮。
 
-> 2026-12-23 已确定正式部署到既有 PostgreSQL、MinIO 所在服务器。下文记录当前本机工具。生产部署、权限与存储要求见[开发功能文档 2.0](./京东新品视觉智能体-V1开发功能文档.html#t-31)。
+> 2026-12-23 已确定正式部署到既有 PostgreSQL、MinIO 所在服务器。下文记录当前本机工具。生产部署、权限与存储要求见[开发功能文档 2.0](../京东新品视觉智能体-V1开发功能文档.html#t-31)。
 
 ## 1. 当前实现
 
@@ -22,7 +22,7 @@
 
 本机已创建 `.venv` 并安装依赖。使用原 Windows 账号，双击以下启动文件启动服务。健康检查通过后自动在浏览器打开工作台。窗口需保持打开，正常关闭时应用会等待当前调用结束并保存结果。
 
-[启动生图工作台](../ops/启动生图工作台.cmd)
+[启动生图工作台](../../ops/启动生图工作台.cmd)
 
 也可从项目根目录执行以下命令。
 
@@ -45,7 +45,7 @@ python -m venv .venv
 
 用户提供的 OMYAI 密钥已使用 Windows DPAPI 保存在当前用户的 `%LOCALAPPDATA%\JDVisualV1\omyai_api.dpapi`。服务端解密使用，前端页面、localStorage、配置 TOML 和仓库文件均不含该密钥。
 
-服务商配置见 [providers.toml](../config/providers.toml)。优先读取配置指定的环境变量，例如 `OMYAI_API_KEY`，缺少环境变量时读取 DPAPI 文件。更换密钥可运行隐藏输入工具。
+服务商配置见 [providers.toml](../../config/providers.toml)。优先读取配置指定的环境变量，例如 `OMYAI_API_KEY`，缺少环境变量时读取 DPAPI 文件。更换密钥可运行隐藏输入工具。
 
 ```powershell
 .\.venv\Scripts\python.exe -X utf8 -B .\ops\provider_credentials.py omyai

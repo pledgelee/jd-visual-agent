@@ -189,9 +189,9 @@ def create_app() -> FastAPI:
 
     @app.get("/generation")
     def generation():
-        return FileResponse(ROOT / "web/generation.html")
+        return FileResponse(ROOT / "frontend/generation.html")
 
-    app.mount("/generation-static", StaticFiles(directory=ROOT / "web"), name="generation-static")
+    app.mount("/generation-static", StaticFiles(directory=ROOT / "frontend"), name="generation-static")
     return app
 
 

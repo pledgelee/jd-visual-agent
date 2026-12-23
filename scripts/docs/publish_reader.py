@@ -1,16 +1,25 @@
 from pathlib import Path
 from html import escape
 import re
+from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup
 import markdown
 
 docs = Path(__file__).resolve().parents[2] / 'docs'
 stem = '京东新品视觉智能体-V1开发功能文档'
-source = (docs / (stem + '.md')).read_text(encoding='utf-8')
-page = BeautifulSoup(markdown.markdown(source, extensions=['tables', 'fenced_code', 'sane_lists']), 'html.parser')
-page.find('h1').decompose()
-page.find('p').decompose()
+sources = ('PRD.md', 'ARCHITECTURE.md', 'DATABASE.md', 'API.md', 'DECISIONS.md', 'PROGRESS.md')
+page = BeautifulSoup('', 'html.parser')
+for filename in sources:
+    source = (docs / filename).read_text(encoding='utf-8')
+    rendered = markdown.markdown(source, extensions=['tables', 'fenced_code', 'sane_lists'])
+    document = BeautifulSoup(rendered, 'html.parser')
+    heading = document.find('h1')
+    heading.name = 'h2'
+    heading['id'] = 'doc-' + Path(filename).stem.lower()
+    heading.string = heading.get_text().split('｜', 1)[-1]
+    page.append(document)
+
 for anchor in page.select('p > a[id]'):
     title = anchor.parent.find_next_sibling()
     assert title.name in ('h2','h3','h4')
@@ -27,10 +36,9 @@ tasks = []
 features = []
 cases = []
 rules = []
-for i, header in enumerate(page.select('h2'), 1):
-    key = header.get('id', f'chapter-{i}')
-    header['id'] = key
-    sections.append((key, header.get_text()))
+for header in page.select('h2'):
+    sections.append((header['id'], header.get_text()))
+page.find(id='architecture').insert_before(page.new_tag('span', id='chapter-20'))
 for header in page.select('h3[id^="t-"],h3[id^="f-"],h4[id^="f-"]'):
     key = header['id']
     target = tasks if key.startswith('t-') else features
@@ -50,9 +58,11 @@ for row in page.select('tbody tr'):
     label = first.get_text(strip=True)
     if re.fullmatch(r'AC-\d{2}',label):
         row['id']=label.lower()
+        first.find(id=row['id']).decompose()
         cases.append((row['id'], label + ' ' + row.find_all('td')[1].get_text()))
     elif re.fullmatch(r'D-\d{2}',label):
         row['id']=label.lower()
+        first.find(id=row['id']).decompose()
         rules.append((row['id'], label + ' ' + row.find_all('td')[1].get_text()))
     elif re.fullmatch(r'T-\d{2}',label):
         row['id']='api-' + label[-2:]
@@ -60,6 +70,12 @@ for row in page.select('tbody tr'):
         first.append(link(label.lower(),label))
     elif re.fullmatch(r'M\d',label):
         first['class']='phase'
+
+for anchor in page.select('a[href]'):
+    target = urlsplit(anchor['href'])
+    filename = target.path.removeprefix('./')
+    if not target.scheme and not target.netloc and filename in sources:
+        anchor['href'] = '#' + (target.fragment or 'doc-' + Path(filename).stem.lower())
 
 for node in list(page.find_all(string=re.compile(r'\b(?:AC|F|T|D)-\d\d'))):
     if node.find_parent(['a','code','pre','h1','h2','h3','h4']) or node.find_parent('td') and node.parent.find_parent('tr').find('td') is node.parent:
@@ -81,7 +97,7 @@ nav = ''.join([
     group('章节目录',sections,True),group('开发任务 · T',sorted(tasks)),
     group('功能定义 · F',sorted(features)),group('验收场景 · AC',cases),group('决策与配置 · D',rules)
 ])
-assert (len(sections),len(tasks),len(features),len(cases),len(rules)) == (22,32,32,44,10)
+assert (len(tasks),len(features),len(cases),len(rules)) == (32,32,44,10)
 html = '''<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -177,7 +193,7 @@ tr:last-child td{border-bottom:0}
 <header><div class="top">
 <button id="menu" aria-expanded="false" aria-controls="sidebar">目录</button>
 <strong><b>V1</b>京东新品<span>视觉智能体</span></strong>
-<div><a href="./京东新品视觉智能体-V1开发功能思维导图.html">思维导图</a><a href="./京东新品视觉智能体-V1开发功能文档.md" download>Markdown</a><button id="print">打印</button></div>
+<div><a href="./京东新品视觉智能体-V1开发功能思维导图.html">思维导图</a><a href="../README.md#docs">源文档</a><button id="print">打印</button></div>
 </div></header>
 <div class="layout">
 <aside id="sidebar"><label class="filter">定位章节、任务和用例<input id="lookup" type="search" placeholder="例如 T-19、AC-42、补拍" autocomplete="off"></label>
@@ -237,5 +253,5 @@ ids=[node['id'] for node in result.select('[id]')]
 assert len(ids)==len(set(ids))
 for a in result.select('a[href^="#"]'):
     assert a['href'][1:] in ids, a
-(docs / (stem + '.html')).write_text(html,encoding='utf-8')
+(docs / (stem + '.html')).write_text(html, encoding='utf-8', newline='\n')
 print('Reader',len(ids),'anchors',len(html.encode()),'bytes')

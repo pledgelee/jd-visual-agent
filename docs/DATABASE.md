@@ -1,0 +1,76 @@
+# 京东新品视觉智能体｜数据库设计
+
+现有持久化由 [backend/store.py](../backend/store.py) 管理。下文区分已实现的表和 V1 目标模型。
+
+<a id="current-data"></a>
+
+## 当前表结构
+
+| 表 | 主键与约束 | 主要字段与用途 |
+|---|---|---|
+| `generation_jobs` | `id` 为主键，`idempotency_key` 唯一，`(status, created_at)` 用于任务查询 | `project_id` 为文本，`request` 和 `usage` 为 JSONB。保留请求摘要、上游编号、错误、领取者、租约与创建和更新时间。 |
+| `generation_assets` | `id` 为主键，`job_id` 可空且引用 `generation_jobs.id`，`object_key` 唯一 | 记录 MIME、字节数、JSONB 元数据和创建时间。对象内容保存在 MinIO。 |
+
+Web 和独立 Worker 入口当前调用 `Store.initialize()` 建表。历史 `project_id` 需要按[迁移顺序](#migrations)另行绑定到正式项目。
+
+<a id="chapter-11"></a>
+
+## 11. 数据对象与一致性约束
+
+| 对象组 | 核心对象 | 关键关联 |
+|---|---|---|
+| 身份 | Store、User、ProjectMember、Session、Invitation | 店铺角色、项目访问、可撤销会话 |
+| 项目待办 | Project、SKU、WorkItem、Notification | 阶段、处理人、目标版本、已读状态 |
+| 资料 | Asset、AssetVersion、AnnotationRevision、UploadSession | 来源、SKU、复用范围、内容摘要、access_class、storage_location、object_key |
+| 补拍 | EvidenceChecklist、EvidenceItem、Submission、EvidenceSnapshot | 指派、检查、排除、进入事实的基线 |
+| 事实 | FactEntry、FactRevision、SourceRef、FactConflict、CopyBlock、FactSnapshot | 值、来源、裁决、采用与确认文案 |
+| 创意品牌 | BrandProfileVersion、ResearchEvidence、CreativePlan、CreativeSnapshot | 方向、样稿、输出清单、分镜 |
+| 制作 | BatchPlan、BatchItem、GenerationJob、ArtifactVersion | 版本依赖、尝试、模型、工具、对象键 |
+| 审批 | Approval、BudgetAuthorization | 负责人、目标版本与摘要、范围与次数/金额 |
+| 审核修改 | ReviewBasisSnapshot、ReviewRecord、RevisionCycle、RevisionRound、RevisionExtension | 固定分母、目标版本、已用/授权轮次、追加审批及费用授权 |
+| 交付 | DeliveryManifest、PackagingJob、DeliveryPackage、DeliveryHandover | 最终确认、真实对象、包摘要和交接 |
+| 费用 | PriceVersion、ChargeRecord、Reservation、BillingEntry、Reconciliation | 发起人、授权、上游编号、费用状态 |
+| 事件运维 | AuditEvent、JobEvent、SystemError、WorkerHeartbeat、DeletionRequest | request_id、对象、版本和诊断 |
+
+所有业务对象按当前单店包含 store_id，按需包含 project_id。数据库时间存 UTC，界面时区可配置，默认店铺时区 Asia/Shanghai。
+
+必须由数据库与服务端保证以下约束。
+
+- 同店 SKU 编号在项目内唯一，至少一个启用 SKU。
+- 用户停用、项目成员移除和会话撤销即时影响后续接口授权。
+- 确认快照不可原地改，审批指向具体版本和服务端摘要。
+- 批量计划启动、费用占用与任务建立具有事务边界，避免超额度和半启动。
+- 同请求编号只建立一个逻辑操作，异参冲突明确返回。
+- 同输出单元可有多个候选和尝试，当前选定版本明确，审核不能串版本。
+- `RevisionCycle` 保存 included_rounds、authorized_rounds、used_rounds，初始值分别为 2、2、0。可用轮数等于 authorized_rounds 减 used_rounds。每轮按项目、周期和连续轮次号唯一，每份追加申请只可生效一次。
+- 资产定位键由存储位置和对象键联合确定。跨存储位置复制数据须重新检查目标用途和权限。
+- 同一上游对账记录去重，财务修正追加，未知金额可空而非强制零。
+- 打包绑定冻结清单，正式文件摘要一致，下载记录和交接记录独立。
+
+<a id="migrations"></a>
+
+## 20.2 现有数据迁移顺序
+
+1. 先盘点现有 `generation_jobs`、`generation_assets`、MinIO 对象和本机响应缓存。保留当前任务 ID、上游编号、原请求与错误信息。
+2. 建立 migration_history，备份数据库与生成对象索引，在数据库副本执行迁移并验证现有任务查询和产物读取。
+3. 新增 store/user/project/asset-version/approval 等业务表。现有 project_id 文本不能直接当成已授权业务项目，先加独立关联字段。
+4. 原有独立工作台任务标为 `legacy_workbench`，来源与费用状态保留，未由负责人明确关联到真实项目的任务不进入正式素材包。
+5. 逐项登记原资产版本、摘要、类型和可见范围，保留原审批事实。原桶的商品公开素材继续按原策略读取。发现历史内部原件时，先列出影响，在受控区复制并验证摘要、权限、预览与引用，再切换引用。旧公开副本单独列入负责人授权的处置清单，不能假定已收回外部下载。
+6. 两笔已计费无成图任务保留待核对和供应商记录证据，不能迁移为成功或零费用。已有成功蓝杯/绿杯结果保留为测试产物。
+7. 本机已缓存响应迁入服务器受控持久卷，验证缓存→下载→MinIO 保存恢复只使用原结果，不再提交供应商调用。
+8. 新接口读取兼容老数据，逐步让新写入带完整业务关系。确认旧数据已正确分类后再收紧约束，旧 schema 不直接删除。
+
+<a id="transactions"></a>
+
+## 20.8 业务状态的提交与恢复
+
+| 事务边界 | 同时提交的记录 | 失败或重启后 |
+|---|---|---|
+| 资料检查结束 | 验收版本、排除、EvidenceSnapshot、阶段事件与待办 | 写入冲突后重查清单，上传成功的原件可复用 |
+| 业务确认 | 审批、当前快照、受影响对象、待办与审计 | 过期版本返回 409，页面显示当前差异 |
+| 批次启动 | 生效计划、初始任务集、按尝试唯一的预算占用、操作事件 | 事务回滚时无半批任务，重试原启动命令只返回原批次 |
+| 上游调用 | 先持久化提交意图与尝试号，事务外调用，响应持久化后再登记结果 | 已发送且无结果转待核对，有异步任务号则查原任务，有缓存则恢复保存 |
+| 结果入库 | 校验文件后登记产物版本、任务状态、实际或待核对费用、审核待办 | 数据库写入失败时从缓存或已有对象恢复，使用相同产物编号 |
+| 正式交付 | 确认清单、打包任务、可用包，最后单独登记运营交接 | 打包失败或断点下载都复用原清单。源版本失效时终止发布该包 |
+
+费用占用在创建执行尝试时只做一次。Worker 提交前复查原占用与授权，不二次扣减。每次重试先判断是否会新增上游调用。确认未提交或确认未计费时释放相应费用占用。已发出的调用仍计入批准次数，恢复已有结果不再占用。结果未知时留待核对，禁止自动改成第二次付费调用。

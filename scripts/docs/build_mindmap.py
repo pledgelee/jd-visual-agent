@@ -4,7 +4,7 @@ import re
 
 
 root = Path(__file__).resolve().parents[2]
-document = root / 'docs/京东新品视觉智能体-V1开发功能文档.md'
+document = root / 'docs/PRD.md'
 text = document.read_text(encoding='utf-8')
 text = re.sub(r'^<a id="[^"]+"></a>\n+', '', text, flags=re.M)
 matches = list(re.finditer(r'^#{3,4} (F-\d{2}) (.+)$', text, re.M))
