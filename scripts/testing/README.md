@@ -44,7 +44,7 @@ $smoke = 'scripts/testing/smoke_local_services.py'
 
 ## T-31 进程联调
 
-使用上节的 `$py`、`$pg`、`$java`、`$jar` 和 `$fixture`。每条命令创建一个独立的数据库和对象存储。驱动启动实际的 Uvicorn 应用与 Worker 入口，在测试子进程中注册合成供应商。供应商写出带进程 PID 的提交与轮询记录，驱动核对这些记录、任务状态、用量与对象摘要。
+使用上节的 `$py`、`$pg`、`$java`、`$jar` 和 `$fixture`。每条命令创建一个独立的数据库和对象存储。Web 场景需要 PATH 中的 OpenSSL，驱动在回环地址启动 HTTPS，使用账号初始化和登录 API 获取会话 Cookie 与 CSRF 凭证。Web 和 Worker 都使用实际应用入口并注册合成供应商。供应商写出带进程 PID 的提交与轮询记录，驱动核对这些记录、任务状态、用量与对象摘要。
 
 ```powershell
 $services = @('--pg-bin', $pg, '--java', $java, '--s3-jar', $jar)
@@ -69,7 +69,7 @@ $driver = @($py, '-X', 'utf8', '-B', '-m', 'scripts.testing.t31_runtime_acceptan
 | `timeout` | 模拟超时进入待核对。Worker 重启后仍保留原任务，提交总数保持一次，用量字段为空。 |
 | `health` | 停止 Worker 后把测试心跳推进至过期，再重启 Worker 验证就绪恢复。分别停止 S3Proxy 和 PostgreSQL，存活持续返回 200，就绪返回带诊断编号的 503，服务日志含同一个编号。 |
 
-进程重启采用 Windows 强制退出。心跳过期以临时数据库中的时间戳推进验证。此套件覆盖 S3 兼容接口和合成供应商，正式 MinIO 策略、站点 TLS、真实登录和费用对账另行验收。
+进程重启采用 Windows 强制退出。心跳过期以临时数据库中的时间戳推进验证。此套件覆盖 S3 兼容接口和合成供应商，正式环境的 MinIO 策略、TLS、团队账号和费用对账另行验收。
 
 ## 部署权限与入口验证
 

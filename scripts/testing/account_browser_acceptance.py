@@ -16,7 +16,7 @@ import httpx
 
 from backend.migrations import migrate
 from backend.store import Store
-from scripts.testing.local_services import DATABASE, LOOPBACK, await_ready, checked_run, local_port, service
+from scripts.testing.local_services import DATABASE, LOOPBACK, await_ready, local_port, loopback_certificate, service
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -85,15 +85,10 @@ def run_acceptance(root, browser):
     with patch.dict(os.environ, env):
         check_assets(origin)
 
-    openssl = shutil.which("openssl")
     node = shutil.which("node")
-    if not openssl or not node:
-        raise RuntimeError("Browser acceptance requires openssl and node on PATH")
-    key, cert, config = root / "browser.key", root / "browser.crt", root / "openssl.cnf"
-    config.write_text("[req]\ndistinguished_name = fixture_subject\n[fixture_subject]\n", encoding="ascii")
-    checked_run([openssl, "req", "-config", config, "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-                 "-subj", f"/CN={LOOPBACK}", "-addext", f"subjectAltName=IP:{LOOPBACK}",
-                 "-keyout", key, "-out", cert], env)
+    if not node:
+        raise RuntimeError("Browser acceptance requires node on PATH")
+    cert, key = loopback_certificate(root, env)
     web = [sys.executable, "-B", "-m", "uvicorn", "backend.app:app", "--host", LOOPBACK,
            "--port", origin.rsplit(":", 1)[1], "--ssl-keyfile", key, "--ssl-certfile", cert, "--no-access-log"]
     with httpx.Client(base_url=origin, verify=ssl.create_default_context(cafile=str(cert)), timeout=1) as client:
