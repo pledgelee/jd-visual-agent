@@ -21,8 +21,8 @@ from psycopg2 import sql
 from backend.event_routes import create_events_router
 from backend.events import (
     AuditAction, ErrorCode, EventAccess, EventContext, EventFilters, JobPhase, JobStatus, ObjectType,
-    SystemComponent, append_audit_event, append_job_event, append_system_error, list_audit_events, list_job_events,
-    new_request_id,
+    SystemComponent, append_audit_event, append_job_event, append_legacy_generation_event, append_system_error,
+    list_audit_events, list_job_events, new_request_id,
 )
 
 
@@ -63,6 +63,26 @@ class EventApiTests(unittest.TestCase):
         self.assertEqual(unavailable.json()["code"], "event_store_unavailable")
         self.assertEqual(unavailable.json()["request_id"], unavailable.headers["X-Request-ID"])
         self.assertNotIn("fake-password", unavailable.text)
+
+    def test_unreadable_json_returns_request_id_and_safe_headers(self):
+        def unexpected_database():
+            self.fail("unreadable export JSON reached the database")
+
+        app = FastAPI()
+        owner = EventAccess(user_id=uuid4(), store_id=uuid4(), role="owner", reauthenticated=True)
+        app.include_router(create_events_router(
+            unexpected_database, current_access=lambda: owner, verify_export_csrf=lambda: True,
+        ))
+        response = TestClient(app).post(
+            "/api/internal/event-exports", content=b'{"kind":"\xff"}',
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json().get("code"), "invalid_event_request")
+        self.assertEqual(response.json()["request_id"], response.headers["X-Request-ID"])
+        self.assertEqual(response.headers["Cache-Control"], "private, no-store")
+        self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(response.headers["Referrer-Policy"], "no-referrer")
 
 
 @unittest.skipUnless(os.environ.get("JD_QA_ROOT"), "requires the isolated local_services.py fixture")
@@ -156,6 +176,82 @@ class EventDatabaseTests(unittest.TestCase):
         with self.database() as connection:
             self.assertEqual(list_audit_events(connection, self.owner)["items"], [])
 
+    def test_formal_event_writers_require_a_store_id(self):
+        context = EventContext(new_request_id())
+        with self.database() as connection:
+            with self.assertRaisesRegex(ValueError, "store_id"):
+                append_audit_event(connection, context, AuditAction.LOGIN, object_type=ObjectType.USER)
+            with self.assertRaisesRegex(ValueError, "store_id"):
+                append_job_event(connection, context, uuid4(), JobPhase.CREATED, JobStatus.QUEUED)
+
+    def test_database_rejects_unscoped_formal_events(self):
+        for kind, object_type in (("job", "job"), ("audit", "project")):
+            with self.subTest(kind=kind):
+                with self.assertRaises(psycopg2.errors.CheckViolation):
+                    with self.database() as connection, connection.cursor() as cursor:
+                        cursor.execute("""
+                            INSERT INTO events (kind, request_id, object_type, object_id, action, result)
+                            VALUES (%s, %s, %s, %s, 'created', 'queued')
+                        """, (kind, str(uuid4()), object_type, str(uuid4())))
+
+    def test_database_rejects_store_or_business_fields_on_legacy_records(self):
+        for field, value in (
+            ("store_id", str(self.store_id)),
+            ("project_id", str(self.project_id)),
+            ("actor_id", str(self.user_id)),
+            ("object_version", 1),
+            ("attempt_no", 1),
+            ("charge_record_id", str(uuid4())),
+            ("usage", '{"image_count":1}'),
+        ):
+            with self.subTest(field=field):
+                with self.assertRaises(psycopg2.errors.CheckViolation):
+                    with self.database() as connection, connection.cursor() as cursor:
+                        cursor.execute(sql.SQL("""
+                            INSERT INTO events (kind, request_id, object_type, object_id, action, result, {})
+                            VALUES ('legacy_generation', %s, 'job', %s, 'created', 'queued', %s)
+                        """).format(sql.Identifier(field)), (str(uuid4()), str(uuid4()), value))
+
+    def test_legacy_generation_and_unscoped_diagnostics_stay_internal(self):
+        request_id, job_id = new_request_id(), uuid4()
+        context = EventContext(request_id, store_id=self.store_id, project_id=self.project_id)
+        with self.database() as connection, connection.cursor() as cursor:
+            legacy = append_legacy_generation_event(
+                connection, request_id, job_id, JobPhase.RESPONDED, JobStatus.UNCERTAIN,
+                error_code=ErrorCode.PROVIDER_TIMEOUT,
+            )
+            append_system_error(connection, EventContext(request_id), SystemComponent.DATABASE,
+                                ErrorCode.DATABASE_UNAVAILABLE)
+            formal = append_job_event(connection, context, job_id, JobPhase.CREATED, JobStatus.QUEUED)
+            cursor.execute("""
+                SELECT kind, request_id, object_id, store_id, project_id, action, result, error_code
+                FROM events WHERE id = %s
+            """, (legacy,))
+            self.assertEqual(cursor.fetchone(), (
+                "legacy_generation", str(request_id), str(job_id), None, None,
+                "responded", "uncertain", "provider_timeout",
+            ))
+
+        app = FastAPI()
+        owner = replace(self.owner, reauthenticated=True)
+        app.include_router(create_events_router(
+            self.database, current_access=lambda: owner, verify_export_csrf=lambda: True,
+            resolve_job_project=lambda connection, store_id, target_job: self.project_id,
+        ))
+        client = TestClient(app)
+        query = {"request_id": str(request_id)}
+        job_events = client.get(f"/api/jobs/{job_id}/events", params=query)
+        self.assertEqual([row["id"] for row in job_events.json()["items"]], [formal])
+        errors = client.get("/api/system/errors", params=query)
+        self.assertEqual(errors.json()["items"], [])
+        exported = client.post("/api/internal/event-exports", json={**query, "kind": "job"})
+        self.assertEqual([row["id"] for row in exported.json()["items"]], [formal])
+        system_export = client.post("/api/internal/event-exports", json={**query, "kind": "system_error"})
+        self.assertEqual(system_export.json()["items"], [])
+        self.assertEqual(client.post("/api/internal/event-exports", json={
+            **query, "kind": "legacy_generation",
+        }).status_code, 422)
+
     def test_existing_events_cannot_be_changed_or_removed(self):
         context = EventContext(new_request_id(), store_id=self.store_id, actor_id=self.user_id)
         with self.database() as connection:
@@ -214,6 +310,40 @@ class EventDatabaseTests(unittest.TestCase):
                 connection, self.owner, EventFilters(request_id=context.request_id, object_id=charge_id),
             )
             self.assertEqual([event["object_id"] for event in charges["items"]], [str(charge_id)])
+
+    def test_audit_query_combines_project_object_and_half_open_time_filters(self):
+        object_id = str(uuid4())
+        from_time = "2026-01-02T00:00:00Z"
+        until_time = "2026-01-04T00:00:00Z"
+        inside = "2026-01-03T00:00:00Z"
+        rows = [
+            (str(self.project_id), "asset_version", object_id, from_time),
+            (str(self.project_id), "asset_version", object_id, inside),
+            (str(uuid4()), "asset_version", object_id, inside),
+            (str(self.project_id), "project", object_id, inside),
+            (str(self.project_id), "asset_version", str(uuid4()), inside),
+            (str(self.project_id), "asset_version", object_id, "2026-01-01T23:59:59Z"),
+            (str(self.project_id), "asset_version", object_id, until_time),
+        ]
+        event_ids = []
+        with self.database() as connection, connection.cursor() as cursor:
+            for record in rows:
+                cursor.execute("""
+                    INSERT INTO audit_events (kind, store_id, request_id, action, result,
+                                              project_id, object_type, object_id, occurred_at)
+                    VALUES ('audit', %s, %s, 'asset_saved', 'succeeded', %s, %s, %s, %s)
+                    RETURNING id
+                """, (str(self.store_id), str(new_request_id()), *record))
+                event_ids.append(cursor.fetchone()[0])
+
+        app = FastAPI()
+        app.include_router(create_events_router(self.database, current_access=lambda: self.owner))
+        response = TestClient(app).get("/api/audit-events", params={
+            "project_id": str(self.project_id), "object_type": "asset_version", "object_id": object_id,
+            "from_time": from_time, "until_time": until_time,
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([row["id"] for row in response.json()["items"]], [event_ids[1], event_ids[0]])
 
     def test_job_query_requires_a_specific_job(self):
         context = EventContext(new_request_id(), store_id=self.store_id, project_id=self.project_id)

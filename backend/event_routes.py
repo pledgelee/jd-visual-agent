@@ -3,12 +3,13 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 import psycopg2
+from starlette.exceptions import HTTPException
 
 from backend.events import (
     EventAccess, EventFilters, EventKind, ReauthenticationRequired, export_event_page,
@@ -49,7 +50,9 @@ class EventRoute(APIRoute):
             except PermissionError:
                 response = _error(403, "access_denied", "当前账号无权访问该记录", request_id)
             except HTTPException as error:
-                if error.status_code == 401:
+                if error.status_code == 400:
+                    response = _error(400, "invalid_event_request", "事件请求正文无法读取", request_id)
+                elif error.status_code == 401:
                     response = _error(401, "login_required", "请先登录", request_id)
                 elif error.status_code == 403:
                     response = _error(403, "access_denied", "当前账号无权访问该记录", request_id)
@@ -59,6 +62,8 @@ class EventRoute(APIRoute):
                 response = _error(503, "event_store_unavailable", "事件记录暂不可用", request_id)
             response.headers["X-Request-ID"] = str(request_id)
             response.headers["Cache-Control"] = "private, no-store"
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            response.headers["Referrer-Policy"] = "no-referrer"
             return response
 
         return handler
@@ -142,7 +147,6 @@ def create_events_router(
             attachment = export_event_page(connection, access, request_id_for(request), filters.kind, filters)
             response = JSONResponse(jsonable_encoder(attachment), headers={
                 "Content-Disposition": 'attachment; filename="events.json"',
-                "X-Content-Type-Options": "nosniff",
             })
         return response
 
