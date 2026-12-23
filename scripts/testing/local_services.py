@@ -54,6 +54,7 @@ def isolated_environment(root):
         TEMP=str(root / "tmp"),
         TMP=str(root / "tmp"),
         PYTHONUTF8="1",
+        PYTHONPATH=str(HERE.parents[1]),
         PYTHONDONTWRITEBYTECODE="1",
         JD_QA_ROOT=str(root),
         JD_GENERATION_DATA=str(root / "generation"),
