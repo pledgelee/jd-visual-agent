@@ -16,6 +16,8 @@ import psycopg2
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.concurrency import run_in_threadpool
 
+from backend.event_routes import create_events_router, request_id_for
+from backend.events import ErrorCode, EventContext, SystemComponent
 from backend.media import MAX_IMAGE_BYTES, MEDIA_EXTENSIONS, inspect_image
 from backend.migrations import SchemaMismatch
 from backend.providers.registry import ProviderRegistry
@@ -98,12 +100,16 @@ def create_app() -> FastAPI:
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts, www_redirect=False)
 
     def diagnostic_id(request: Request) -> str:
-        return getattr(request.state, "request_id", None) or str(uuid.uuid4())
+        return str(request_id_for(request))
 
     @app.exception_handler(StorageUnavailable)
     async def storage_unavailable(request, error):
         incident = diagnostic_id(request)
         logger.warning("Storage unavailable request_id=%s", incident)
+        await run_in_threadpool(
+            store.record_system_error, EventContext(request_id_for(request)),
+            SystemComponent.OBJECT_STORAGE, ErrorCode.STORAGE_UNAVAILABLE,
+        )
         return JSONResponse({"detail": str(error), "request_id": incident}, status_code=503)
 
     @app.exception_handler(psycopg2.Error)
@@ -120,6 +126,7 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def local_access(request: Request, call_next):
+        request_id = diagnostic_id(request)
         origin = request.headers.get("origin")
         own_origin = public_origin or str(request.base_url).rstrip("/")
         live = request.url.path == "/api/health" and request.method in ("GET", "HEAD", "OPTIONS")
@@ -142,8 +149,9 @@ def create_app() -> FastAPI:
             response.headers["Vary"] = "Origin"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Request-ID"] = request_id
         if request.url.path.startswith("/api/"):
-            response.headers["Cache-Control"] = "no-store"
+            response.headers.setdefault("Cache-Control", "no-store")
         return response
 
     def public_asset(asset: dict) -> dict:
@@ -201,7 +209,7 @@ def create_app() -> FastAPI:
         return public_job(record)
 
     @app.post("/api/jobs", status_code=202, dependencies=[Depends(require_schema)])
-    def create_job(payload: JobInput):
+    def create_job(payload: JobInput, request: Request):
         data = payload.model_dump(mode="json", exclude={"idempotency_key"})
         existing = store.job_by_request(str(payload.idempotency_key))
         if existing:
@@ -228,7 +236,9 @@ def create_app() -> FastAPI:
         data.update({"provider_base_url": config.base_url, "adapter": config.adapter})
         fingerprint = hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         try:
-            record, created = store.create_job(data, str(payload.idempotency_key), fingerprint)
+            record, created = store.create_job(
+                data, str(payload.idempotency_key), fingerprint, request_id=request_id_for(request),
+            )
         except ValueError as error:
             raise HTTPException(409, str(error)) from error
         return {"created": created, "job": public_job(record)}
@@ -291,6 +301,7 @@ def create_app() -> FastAPI:
     def generation_css():
         return FileResponse(ROOT / "frontend/generation.css")
 
+    app.include_router(create_events_router(store.database))
     return app
 
 

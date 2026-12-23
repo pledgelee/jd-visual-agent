@@ -8,6 +8,10 @@ from botocore.exceptions import BotoCoreError, ClientError
 import psycopg2
 from psycopg2.extras import Json, RealDictCursor
 
+from backend.events import (
+    ErrorCode, EventContext, JobPhase, JobStatus, SystemComponent, append_job_event, append_system_error,
+)
+
 from backend.migrations import SchemaMismatch, check_schema
 from backend.settings import generation_storage
 
@@ -81,16 +85,20 @@ class Store:
         with self.database() as connection, connection.cursor() as cursor:
             cursor.execute("DELETE FROM generation_worker_heartbeats WHERE worker_id=%s", (worker_id,))
 
-    def create_job(self, payload: dict, idempotency_key: str, fingerprint: str) -> tuple[dict, bool]:
+    def create_job(self, payload: dict, idempotency_key: str, fingerprint: str,
+                   *, request_id: uuid.UUID | None = None) -> tuple[dict, bool]:
         job_id = str(uuid.uuid4())
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute("""
-                INSERT INTO generation_jobs(id, project_id, status, request, idempotency_key, fingerprint, output_storage)
-                VALUES (%s, %s, 'queued', %s, %s, %s, %s)
+                INSERT INTO generation_jobs(id, project_id, status, request, idempotency_key, fingerprint,
+                                            output_storage, event_request_id)
+                VALUES (%s, %s, 'queued', %s, %s, %s, %s, %s)
                 ON CONFLICT (idempotency_key) DO NOTHING RETURNING *
-            """, (job_id, payload["project_id"], Json(payload), idempotency_key, fingerprint, generation_storage()))
+            """, (job_id, payload["project_id"], Json(payload), idempotency_key, fingerprint,
+                  generation_storage(), str(request_id or uuid.uuid4())))
             created = cursor.fetchone()
             if created:
+                self._append_generation_event(connection, created, JobPhase.CREATED)
                 return dict(created), True
             cursor.execute("SELECT * FROM generation_jobs WHERE idempotency_key = %s", (idempotency_key,))
             existing = dict(cursor.fetchone())
@@ -122,12 +130,18 @@ class Store:
                 UPDATE generation_jobs SET status='waiting', updated_at=now(),
                     claimed_by=NULL, lease_until=NULL
                 WHERE status='running' AND lease_until <= now() AND remote_id IS NOT NULL AND NOT recover_only
+                RETURNING id, event_request_id, status
             """)
+            for expired in cursor.fetchall():
+                self._append_generation_event(connection, expired, JobPhase.STATUS_CHANGED)
             cursor.execute("""
                 UPDATE generation_jobs SET status='uncertain', error='执行进程中断，请核对供应商使用记录；已有响应可恢复保存',
                     updated_at=now(), claimed_by=NULL, lease_until=NULL
                 WHERE status='running' AND lease_until <= now() AND (remote_id IS NULL OR recover_only)
+                RETURNING id, event_request_id, status
             """)
+            for expired in cursor.fetchall():
+                self._append_generation_event(connection, expired, JobPhase.STATUS_CHANGED)
             cursor.execute("""
                 WITH candidate AS (
                     SELECT id FROM generation_jobs
@@ -139,18 +153,30 @@ class Store:
                 WHERE id=(SELECT id FROM candidate) RETURNING *
             """, (worker_id,))
             row = cursor.fetchone()
+            if row:
+                self._append_generation_event(connection, row, JobPhase.CLAIMED)
             return dict(row) if row else None
 
     def update_job(self, job_id: str, status: str, *, worker_id: str, remote_id: str | None = None,
-                   usage: dict | None = None, error: str | None = None) -> bool:
-        with self.database() as connection, connection.cursor() as cursor:
+                   usage: dict | None = None, error: str | None = None,
+                   phase: JobPhase = JobPhase.STATUS_CHANGED, error_code: ErrorCode | None = None,
+                   observations: tuple[JobPhase, ...] = ()) -> bool:
+        with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute("""
                 UPDATE generation_jobs SET status=%s, remote_id=COALESCE(%s,remote_id),
                     usage=usage || %s, error=%s, updated_at=now(), claimed_by=NULL,
                     lease_until=CASE WHEN %s='waiting' THEN now()+interval '5 seconds' ELSE NULL END
                 WHERE id=%s AND status='running' AND claimed_by=%s AND lease_until > clock_timestamp()
+                RETURNING id, event_request_id, status
             """, (status, remote_id, Json(usage or {}), error, status, job_id, worker_id))
-            return cursor.rowcount == 1
+            changed = cursor.fetchone()
+            if changed:
+                for observed in observations:
+                    self._append_generation_event(
+                        connection, changed, observed, usage=usage if observed == JobPhase.RESPONDED else None,
+                    )
+                self._append_generation_event(connection, changed, phase, error_code=error_code, usage=usage)
+            return changed is not None
 
     def renew(self, job_id: str, worker_id: str) -> bool:
         with self.database() as connection, connection.cursor() as cursor:
@@ -161,21 +187,63 @@ class Store:
             return cursor.rowcount == 1
 
     def cancel_job(self, job_id: str) -> bool:
-        with self.database() as connection, connection.cursor() as cursor:
+        with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute("""
                 UPDATE generation_jobs SET status='cancelled', updated_at=now()
                 WHERE id=%s AND status='queued' AND NOT recover_only
+                RETURNING id, event_request_id, status
             """, (job_id,))
-            return cursor.rowcount == 1
+            changed = cursor.fetchone()
+            if changed:
+                self._append_generation_event(connection, changed, JobPhase.STATUS_CHANGED)
+            return changed is not None
 
     def recover_job(self, job_id: str) -> bool:
-        with self.database() as connection, connection.cursor() as cursor:
+        with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute("""
                 UPDATE generation_jobs SET status='queued', recover_only=true, error=NULL,
                     claimed_by=NULL, lease_until=NULL, updated_at=now()
                 WHERE id=%s AND status IN ('save_failed','uncertain')
+                RETURNING id, event_request_id, status
             """, (job_id,))
-            return cursor.rowcount == 1
+            changed = cursor.fetchone()
+            if changed:
+                self._append_generation_event(connection, changed, JobPhase.RECOVERED)
+            return changed is not None
+
+    def prepare_job_submission(self, job_id: str, worker_id: str):
+        with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute("""
+                SELECT id, event_request_id, status FROM generation_jobs
+                WHERE id=%s AND status='running' AND claimed_by=%s AND lease_until > clock_timestamp()
+                  AND NOT recover_only AND remote_id IS NULL
+                FOR UPDATE
+            """, (job_id, worker_id))
+            row = cursor.fetchone()
+            if row is None:
+                raise LeaseLost("Generation job lease expired")
+            self._append_generation_event(connection, row, JobPhase.PREPARED)
+
+    @staticmethod
+    def _append_generation_event(connection, row, phase, *, error_code=None, usage=None):
+        try:
+            job_id = uuid.UUID(row["id"])
+        except ValueError:
+            # Pre-migration imports may have non-UUID IDs. Preserve those records unchanged.
+            return
+        context = EventContext(uuid.UUID(str(row["event_request_id"])))
+        append_job_event(
+            connection, context, job_id, phase, JobStatus(row["status"]),
+            attempt_no=1, error_code=error_code, usage=usage,
+        )
+
+    def record_system_error(self, context: EventContext, component: SystemComponent, code: ErrorCode):
+        try:
+            with self.database() as connection:
+                append_system_error(connection, context, component, code)
+        except psycopg2.Error:
+            # Diagnostics already include the request ID when the event store is unavailable.
+            return
 
     def assets(self, job_id: str) -> list[dict]:
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:

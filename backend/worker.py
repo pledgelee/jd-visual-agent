@@ -9,6 +9,7 @@ import threading
 import time
 import uuid
 
+from backend.events import ErrorCode, JobPhase
 from backend.media import MEDIA_EXTENSIONS, inspect_output, output_bytes
 from backend.migrations import SchemaMismatch
 from backend.providers.base import GenerationRequest, ProviderError, ProviderResult
@@ -72,6 +73,7 @@ class Worker:
             return False
         job_id = job["id"]
         result = None
+        observations = ()
         remote_id = job["remote_id"]
         finished = threading.Event()
         lease_thread = threading.Thread(target=self.renew_lease, args=(job_id, finished), daemon=True)
@@ -90,6 +92,7 @@ class Worker:
                 provider = self.registry.providers[payload["provider_id"]]
                 if remote_id:
                     result = provider.poll(remote_id)
+                    observations = (JobPhase.RESPONDED,)
                 else:
                     reference = None
                     if payload.get("reference_asset_id"):
@@ -98,14 +101,19 @@ class Worker:
                             raise ProviderError("参考图不存在")
                         reference = (self.store.read_asset(asset), asset["mime"])
                     request = GenerationRequest(**{key: payload[key] for key in GenerationRequest.__dataclass_fields__})
+                    self.store.prepare_job_submission(job_id, self.id)
                     result = provider.submit(request, reference)
+                    observations = (JobPhase.SUBMITTED, JobPhase.RESPONDED)
                 if result.status == "succeeded":
                     result = self.save_response(job_id, result)
             remote_id = remote_id or result.remote_id
             if result.status == "pending":
                 if not remote_id:
                     raise ProviderError("异步服务未返回任务编号", uncertain=True)
-                self.store.update_job(job_id, "waiting", worker_id=self.id, remote_id=remote_id, usage=result.usage)
+                self.store.update_job(
+                    job_id, "waiting", worker_id=self.id, remote_id=remote_id, usage=result.usage,
+                    observations=observations,
+                )
                 return True
             if not result.outputs:
                 raise ValueError("上游结果中没有可保存的产物")
@@ -122,9 +130,15 @@ class Worker:
                     storage_location=job.get("output_storage") or generation_storage(),
                     metadata={**metadata, "provider_id": payload["provider_id"], "model": payload["model"], "operation": payload["operation"]},
                 )
-            self.store.update_job(job_id, "succeeded", worker_id=self.id, remote_id=remote_id, usage=result.usage)
+            self.store.update_job(
+                job_id, "succeeded", worker_id=self.id, remote_id=remote_id, usage=result.usage,
+                phase=JobPhase.SAVED, observations=observations,
+            )
         except ProviderError as error:
-            self.store.update_job(job_id, "uncertain" if error.uncertain else "failed", worker_id=self.id, error=str(error))
+            self.store.update_job(
+                job_id, "uncertain" if error.uncertain else "failed", worker_id=self.id, error=str(error),
+                error_code=ErrorCode.PROVIDER_FAILED,
+            )
         except LeaseLost:
             logger.warning("Generation job %s no longer belongs to this worker", job_id)
         except Exception:
@@ -132,7 +146,8 @@ class Worker:
             message = "结果保存失败，请检查响应缓存或核对原任务" if result is not None else "执行中断，请核对供应商使用记录后再处理"
             self.store.update_job(job_id, status, worker_id=self.id, error=message,
                                   remote_id=remote_id or (result.remote_id if result else None),
-                                  usage=result.usage if result else None)
+                                  usage=result.usage if result else None, observations=observations,
+                                  error_code=ErrorCode.SAVE_FAILED if result else ErrorCode.PROVIDER_FAILED)
             logger.error("Generation job %s ended with %s", job_id, status)
         finally:
             finished.set()

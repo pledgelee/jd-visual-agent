@@ -37,6 +37,9 @@ class FakeStore:
         self.status = status
         self.record.update(fields)
 
+    def prepare_job_submission(self, job_id, worker_id):
+        pass
+
     def asset(self, asset_id):
         return self.saved.get(asset_id)
 

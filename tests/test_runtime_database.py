@@ -21,7 +21,9 @@ from psycopg2 import sql
 
 from backend.app import create_app
 from backend.migrations import MIGRATIONS, migrate
+from backend.providers.base import ProviderResult
 from backend.store import StorageUnavailable, Store
+from backend.worker import Worker
 from ops import start_generation
 
 
@@ -76,18 +78,19 @@ def object_storage():
                 thread.join()
 
 
-@unittest.skipUnless(os.environ.get("JD_T31_TEST_PGPORT"), "requires an isolated local PostgreSQL")
+@unittest.skipUnless(os.environ.get("JD_QA_ROOT"), "requires scripts/testing/local_services.py")
 class RuntimeDatabaseTests(unittest.TestCase):
     def setUp(self):
         self.schema = "t31_" + uuid.uuid4().hex
+        if os.environ.get("PGHOST") != "127.0.0.1" or not all(
+            os.environ.get(name) for name in ("PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD")
+        ):
+            self.fail("isolated loopback database configuration is required")
         environment = patch.dict(os.environ, {
             "PGHOST": "127.0.0.1",
             "PGHOSTADDR": "127.0.0.1",
-            "PGPORT": os.environ["JD_T31_TEST_PGPORT"],
-            "PGDATABASE": "postgres",
-            "PGUSER": "t31_test",
-            "PGPASSWORD": "isolated",
             "PGSSLMODE": "disable",
+            "PGGSSENCMODE": "disable",
             "PGOPTIONS": f"-c search_path={self.schema}",
             "JD_RUNTIME_MODE": "local",
             "JD_HEALTH_TOKEN": "isolated-ops-token",
@@ -169,6 +172,78 @@ class RuntimeDatabaseTests(unittest.TestCase):
         self.assertEqual((recovered["id"], recovered["remote_id"], recovered["usage"]),
                          (job["id"], "original-id", {"output_tokens": 12}))
         self.assertTrue(recovered["recover_only"])
+
+    def test_job_lifecycle_uses_one_original_request_id_in_event_records(self):
+        with self.store.database() as connection, connection.cursor() as cursor:
+            migrate(cursor)
+        initial_id = uuid.uuid4()
+        with TestClient(create_app()) as client:
+            unauthenticated = client.get("/api/audit-events")
+            self.assertEqual(unauthenticated.status_code, 401)
+            self.assertEqual(unauthenticated.json()["request_id"], unauthenticated.headers["x-request-id"])
+        job, _ = self.store.create_job(
+            {"project_id": "isolated"}, "event-test-1", "fingerprint", request_id=initial_id,
+        )
+        self.store.claim("event-test")
+        self.store.update_job(job["id"], "save_failed", worker_id="event-test", error="safe status")
+        self.assertTrue(self.store.recover_job(job["id"]))
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT request_id::text, action, result FROM job_events WHERE object_id=%s ORDER BY id",
+                (job["id"],),
+            )
+            self.assertEqual(cursor.fetchall(), [
+                (str(initial_id), "created", "queued"),
+                (str(initial_id), "claimed", "running"),
+                (str(initial_id), "status_changed", "save_failed"),
+                (str(initial_id), "recovered", "queued"),
+            ])
+
+    def test_worker_records_submission_and_poll_on_the_same_attempt(self):
+        with self.store.database() as connection, connection.cursor() as cursor:
+            migrate(cursor)
+        request_id = uuid.uuid4()
+        payload = {
+            "project_id": "isolated", "provider_id": "fake", "provider_base_url": "https://fake.invalid",
+            "adapter": "fake", "model": "fake", "modality": "image", "operation": "generate",
+            "prompt": "fake", "size": "1024x1024", "quality": "low", "count": 1,
+        }
+        job, _ = self.store.create_job(payload, "worker-1", "fingerprint", request_id=request_id)
+        config = SimpleNamespace(base_url=payload["provider_base_url"], adapter="fake")
+        result = ProviderResult(status="pending", remote_id="original-task", usage={"image_count": 1})
+        submissions = []
+        polls = []
+
+        def submit(request, reference):
+            submissions.append(request)
+            return result
+
+        def poll(remote_id):
+            polls.append(remote_id)
+            return result
+
+        registry = SimpleNamespace(
+            configs={"fake": config}, providers={"fake": SimpleNamespace(submit=submit, poll=poll)},
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            worker = Worker(self.store, registry, Path(temp))
+            worker.run_once()
+            with self.store.database() as connection, connection.cursor() as cursor:
+                cursor.execute("UPDATE generation_jobs SET lease_until=now() WHERE id=%s", (job["id"],))
+            Worker(self.store, registry, Path(temp)).run_once()
+        self.assertEqual(len(submissions), 1)
+        self.assertEqual(polls, ["original-task"])
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT request_id::text, action, attempt_no FROM job_events WHERE object_id=%s ORDER BY id",
+                (job["id"],),
+            )
+            events = cursor.fetchall()
+        self.assertEqual({(event[0], event[2]) for event in events}, {(str(request_id), 1)})
+        actions = [event[1] for event in events]
+        self.assertEqual(actions.count("prepared"), 1)
+        self.assertEqual(actions.count("submitted"), 1)
+        self.assertEqual(actions.count("responded"), 2)
 
     def test_private_storage_outage_never_writes_to_public_bucket(self):
         with self.store.database() as connection, connection.cursor() as cursor:
@@ -258,10 +333,15 @@ class RuntimeDatabaseTests(unittest.TestCase):
         self.store.heartbeat("expired")
         with self.store.database() as connection, connection.cursor() as cursor:
             cursor.execute("UPDATE generation_worker_heartbeats SET seen_at=now()-interval '91 seconds'")
-        with object_storage(), TestClient(create_app()) as client:
-            result = client.get("/api/system/health", headers={"Authorization": "Bearer isolated-ops-token"})
-            self.assertEqual(result.status_code, 503)
-            self.assertEqual(result.json()["worker"], "stale")
+        with object_storage():
+            # Run Web alone so its local worker cannot mask the expired heartbeat.
+            client = TestClient(create_app())
+            try:
+                result = client.get("/api/system/health", headers={"Authorization": "Bearer isolated-ops-token"})
+                self.assertEqual(result.status_code, 503)
+                self.assertEqual(result.json()["worker"], "stale")
+            finally:
+                client.close()
 
     def test_worker_starts_in_local_mode_and_clears_heartbeat_on_shutdown(self):
         with self.store.database() as connection, connection.cursor() as cursor:
