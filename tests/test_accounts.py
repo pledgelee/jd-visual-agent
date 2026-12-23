@@ -1,6 +1,7 @@
 """T-02 public HTTP, migration and transactional audit contracts on isolated PostgreSQL."""
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
 import os
 import secrets
 import unittest
@@ -421,6 +422,48 @@ class Accounts(unittest.TestCase):
         self.login(clients[1], "race")
         self.query("UPDATE sessions SET expires_at=now()-interval '1 second'")
         self.assertEqual(clients[1].get("/api/auth/session").status_code, 401)
+
+    def test_identity_refresh_preserves_idle_deadline_and_absolute_expiry(self):
+        owner = self.owner()
+        session_id = owner.get("/api/auth/sessions").json()["sessions"][0]["id"]
+        self.query("""UPDATE sessions SET last_seen_at=clock_timestamp()-interval '11 hours 59 minutes 30 seconds'
+            WHERE id=%s""", session_id)
+        self.assertEqual(owner.get("/api/auth/session").status_code, 200)
+        self.assertEqual(owner.get("/api/setup").status_code, 200)
+        self.query("UPDATE sessions SET last_seen_at=last_seen_at-interval '30 seconds' WHERE id=%s", session_id)
+        self.assertEqual(owner.get("/api/auth/session").status_code, 401)
+        self.assertEqual(owner.get("/api/auth/sessions").status_code, 401)
+
+        active = self.client()
+        self.login(active, "alice")
+        current = active.get("/api/auth/sessions").json()["sessions"][0]
+        session_id = current["id"]
+        self.assertEqual(datetime.fromisoformat(current["expires_at"]) - datetime.fromisoformat(current["created_at"]),
+                         timedelta(days=7))
+        self.query("""UPDATE sessions SET last_seen_at=clock_timestamp()-interval '11 hours 59 minutes 30 seconds'
+            WHERE id=%s""", session_id)
+        renewed = active.get("/api/auth/sessions").json()["sessions"][0]
+        self.assertEqual(renewed["expires_at"], current["expires_at"])
+        self.query("UPDATE sessions SET last_seen_at=last_seen_at-interval '30 seconds' WHERE id=%s", session_id)
+        self.assertEqual(active.get("/api/auth/session").status_code, 200)
+        self.query("UPDATE sessions SET expires_at=clock_timestamp() WHERE id=%s", session_id)
+        self.assertEqual(active.get("/api/auth/session").status_code, 401)
+        self.assertEqual(active.get("/api/auth/sessions").status_code, 401)
+
+    def test_guest_bootstrap_in_second_tab_preserves_cookie_binding(self):
+        tab_a = self.client()
+        self.assertEqual(tab_a.post("/api/setup", json=self.setup).status_code, 200)
+        guest_cookie = tab_a.cookies["jd_session"]
+        cookie_proof = tab_a.headers["X-JD-Session"]
+        tab_b_bootstrap = tab_a.get("/api/setup")
+        self.assertEqual(tab_b_bootstrap.json()["csrf_token"], cookie_proof)
+        self.assertEqual(tab_a.cookies["jd_session"], guest_cookie)
+        self.assertNotIn("set-cookie", tab_b_bootstrap.headers)
+        self.login(tab_a, "alice")
+        self.assertNotEqual(tab_a.cookies["jd_session"], guest_cookie)
+        rejected = tab_a.post("/api/auth/login", headers={"X-JD-Session": cookie_proof},
+                              json={"username": "alice", "password": PASSWORD})
+        self.assertEqual((rejected.status_code, rejected.json()["code"]), (403, "csrf_invalid"))
 
     def test_rate_limit_cannot_be_bypassed_by_reauth_or_password_change(self):
         owner = self.owner()

@@ -84,20 +84,23 @@ class Accounts:
         """, self.store_id, data.username, data.username.casefold(), data.display_name, password_hash(data.password))
         return {"ok": True}
 
-    def authenticate(self, cookie):
+    def authenticate(self, cookie, *, touch=True):
         if cookie:
-            self.actor = self.one("""
-                UPDATE sessions s SET last_seen_at=clock_timestamp()
-                FROM users u WHERE s.token_hash=%s AND s.user_id=u.id AND s.store_id=%s
-                  AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
-                  AND s.last_seen_at>clock_timestamp()-interval '12 hours' AND u.status='active'
-                RETURNING u.*, s.id AS session_id,
-                          s.verified_at>clock_timestamp()-interval '15 minutes' AS recent
-            """, digest(cookie), self.store_id)
+            conditions = """s.token_hash=%s AND s.store_id=%s
+                AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
+                AND s.last_seen_at>clock_timestamp()-interval '12 hours' AND u.status='active'"""
+            identity = """u.*, s.id AS session_id,
+                s.verified_at>clock_timestamp()-interval '15 minutes' AS recent"""
+            if touch:
+                statement = f"""UPDATE sessions s SET last_seen_at=clock_timestamp()
+                    FROM users u WHERE s.user_id=u.id AND {conditions} RETURNING {identity}"""
+            else:
+                statement = f"SELECT {identity} FROM sessions s JOIN users u ON u.id=s.user_id WHERE {conditions}"
+            self.actor = self.one(statement, digest(cookie), self.store_id)
         return self.actor
 
-    def require_session(self, cookie):
-        if not self.authenticate(cookie):
+    def require_session(self, cookie, *, touch=True):
+        if not self.authenticate(cookie, touch=touch):
             raise Refused(401, "login_required", "请先登录")
 
     def access(self):

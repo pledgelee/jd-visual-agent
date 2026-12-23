@@ -162,7 +162,9 @@
 
 ### 账号生命周期（T-02）
 
-首次访问先调用 `GET /api/setup`，浏览器会收到短期 HttpOnly Cookie 和 `csrf_token`。所有账号写请求携带同源 `Origin`、`X-JD-Session`（值为 `csrf_token`）和 JSON 正文。登录成功后使用返回的新令牌。退出或会话失效后重新获取。服务器按 `jd_session` Cookie 的摘要查询 PostgreSQL，最长 7 天，12 小时无操作失效。Cookie 使用 SameSite=Strict，在 HTTPS 下设置 Secure。
+首次访问先调用 `GET /api/setup`，浏览器会收到短期 HttpOnly Cookie 和 `csrf_token`。同一浏览器的标签页共享现有访客 Cookie 及其剩余有效期。所有账号写请求携带同源 `Origin`、`X-JD-Session`（值为 `csrf_token`）和 JSON 正文。登录签发新会话和绑定的令牌。退出或会话失效后重新获取。如果另一个标签页已更换 Cookie，账号页面收到 `csrf_invalid` 后会重新查询 `GET /api/setup` 并重试一次被拒绝的公开账号写请求。Cookie 使用 SameSite=Strict，在 HTTPS 下设置 Secure。
+
+登录会话最长 7 天，12 小时无操作失效。服务器按 `jd_session` Cookie 的摘要查询 PostgreSQL。账号页的身份查询 `GET /api/auth/session` 和启动查询 `GET /api/setup` 仅读取状态，保留原空闲期限。身份查询会返回待确认的负责人移交，也会在会话撤销或过期后返回 401。会话列表、成员管理和其他正常操作刷新空闲期限，7 天绝对期限保持固定。
 
 | 方法与路径 | 请求正文 | 成功响应 |
 |---|---|---|

@@ -105,7 +105,7 @@ $browser = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
 & $py -X utf8 -B $fixture --pg-bin $pg -- $py -X utf8 -B -m scripts.testing.account_browser_acceptance --browser $browser
 ```
 
-脚本在临时数据库应用迁移，由 TestClient 检查站点入口和静态资源，再启动只监听回环地址的 HTTPS 应用。浏览器通过构建后的页面执行账号操作并核对实际 HTTP 状态、写入正文、Cookie、待办归属及会话撤销后的页面跳转。
+脚本在临时数据库应用迁移，由 TestClient 检查站点入口和静态资源，再启动只监听回环地址的 HTTPS 应用。浏览器通过构建后的页面执行账号操作并核对实际 HTTP 状态、写入正文、Cookie、待办归属及会话撤销后的页面跳转。同一浏览器中的两个访客标签页分别登录，登录后从站点根入口进入生图工作台。夹具移动一条隔离会话的活动时间，核对定时身份查询在 12 小时边界前返回 200、越过边界返回 401 并显示登录页。
 
 <a id="t03-workbench-acceptance"></a>
 

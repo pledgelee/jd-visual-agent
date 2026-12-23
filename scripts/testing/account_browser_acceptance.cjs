@@ -56,11 +56,25 @@ async function fillSetup(page) {
   await fillNewPassword(page, ownerPassword);
 }
 
-async function login(page, username, password, role) {
+async function login(page, username, password, role, retryBootstrap = false) {
   await heading(page, "登录店铺").waitFor();
   await field(page, "登录名").fill(username);
   await field(page, "密码").fill(password);
-  const { body } = await post(page, "/api/auth/login", () => button(page, "登录").click(), role ? 200 : 401);
+  const submit = () => button(page, "登录").click();
+  let body;
+  if (retryBootstrap) {
+    const [denied, bootstrap, retried] = await Promise.all([
+      post(page, "/api/auth/login", submit, 403),
+      get(page, "/api/setup", async () => {}),
+      page.waitForResponse((res) => res.url() === origin + "/api/auth/login" &&
+        res.request().method() === "POST" && res.status() === 200),
+    ]);
+    assert.equal(denied.body.code, "csrf_invalid");
+    assert.equal(await retried.request().headerValue("x-jd-session"), bootstrap.body.csrf_token);
+    body = await retried.json();
+  } else {
+    ({ body } = await post(page, "/api/auth/login", submit, role ? 200 : 401));
+  }
   if (role) {
     assert.equal(body.user.role, role);
     await button(page, "退出").waitFor();
@@ -87,7 +101,12 @@ async function returnToLogin(page, method, path, click, status = 200) {
     assert(setup.body.initialized);
     await heading(page, "登录店铺").waitFor();
     assert.match(page.url(), /\/app#\/login$/);
-    assert(await authCookie(page.context()) !== previous, "expected a fresh bootstrap cookie");
+    const current = await authCookie(page.context());
+    if (path === "/api/setup") {
+      assert(current === previous, "setup should keep the guest bootstrap cookie");
+    } else {
+      assert(current !== previous, "expected a fresh bootstrap cookie after the session ends");
+    }
     const start = trail.indexOf(method + " " + path);
     assert(start >= 0);
     assert.deepEqual(trail.slice(start + 1), ["GET /api/setup"]);
@@ -139,8 +158,8 @@ async function redeem(page, kind, token, password, status = 200) {
 
 async function scenario(browser) {
   const errors = [];
-  async function open(beforeNavigate) {
-    const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  async function open(beforeNavigate, context) {
+    context ??= await browser.newContext({ ignoreHTTPSErrors: true });
     const page = await context.newPage();
     page.setDefaultTimeout(8_000);
     page.on("pageerror", (error) => errors.push(error.message));
@@ -164,6 +183,41 @@ async function scenario(browser) {
   await staleSetup.context().close();
   await login(owner, "owner", "incorrect-password", null);
   const ownerUser = await login(owner, "owner", ownerPassword, "owner");
+
+  const firstTab = await open();
+  await heading(firstTab, "登录店铺").waitFor();
+  const guestCookie = await authCookie(firstTab.context());
+  const secondTab = await open((page) => page.clock.install(), firstTab.context());
+  await heading(secondTab, "登录店铺").waitFor();
+  assert(await authCookie(firstTab.context()) === guestCookie, "opening a guest tab rotated the cookie");
+  await login(firstTab, "owner", ownerPassword, "owner");
+  const [otherLogin, sessions] = await Promise.all([
+    login(secondTab, "owner", ownerPassword, "owner", true),
+    get(secondTab, "/api/auth/sessions", async () => {}),
+  ]);
+  assert.equal(otherLogin.id, ownerUser.id);
+  const [navigation] = await Promise.all([
+    firstTab.waitForResponse((res) => res.url() === origin + "/generation" && res.request().isNavigationRequest()),
+    firstTab.getByRole("link", { name: "生图工作台", exact: true }).click(),
+  ]);
+  assert.equal(navigation.status(), 200);
+  await heading(firstTab, "生图工作台").waitFor();
+  await firstTab.close();
+
+  const currentSession = sessions.body.sessions.find(({ current }) => current);
+  assert(currentSession);
+  const age = (phase) => execFileSync(python, ["-B", "-m", "scripts.testing.account_browser_acceptance",
+    "--age-session", currentSession.id, phase]);
+  await secondTab.bringToFront();
+  assert.equal(await secondTab.evaluate(() => document.hidden), false);
+  age("before");
+  const beforeIdle = await get(secondTab, "/api/auth/session", () => secondTab.clock.fastForward(30_000));
+  assert.equal(beforeIdle.body.user.id, ownerUser.id);
+  age("cross");
+  const expired = await returnToLogin(secondTab, "GET", "/api/auth/session", () => secondTab.clock.fastForward(30_000), 401);
+  assert.equal(expired.body.code, "login_required");
+  await secondTab.context().close();
+  console.log("Shared guest tabs signed in, root navigation reached the workbench, and idle polling respected 12 hours.");
 
   const add = panel(owner, "新增运营成员");
   async function fillMember() {
@@ -294,7 +348,7 @@ async function scenario(browser) {
   assert(other);
   const revoked = await post(operator, `/api/auth/sessions/${other.id}/revoke`, () => button(operator, "退出会话").click());
   assert.deepEqual(revoked.sent, {});
-  await returnToLogin(another, "GET", "/api/auth/session", () => button(another, "刷新账号状态").click(), 401);
+  await returnToLogin(another, "GET", "/api/auth/session", () => another.evaluate(() => window.dispatchEvent(new Event("focus"))), 401);
 
   const personal = panel(operator, "个人设置");
   const changedPassword = "Local-Operator-Password-3";
@@ -313,6 +367,7 @@ async function scenario(browser) {
   const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-proxy-server"] });
   try {
     await scenario(browser);
+    console.log(`Browser version ${browser.version()}.`);
   } finally {
     await browser.close();
   }
