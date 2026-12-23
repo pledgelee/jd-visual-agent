@@ -2786,7 +2786,7 @@ tr:last-child td{border-bottom:0}
 <tr>
 <td><code>GET /api/projects</code></td>
 <td>会话</td>
-<td>负责人返回店铺项目，运营只返回 active 成员项目</td>
+<td>负责人返回店铺项目，运营只返回 active 成员项目。可见项目的负责人及运营均获得 <code>job.create</code>、<code>job.cancel</code> 和 <code>asset.upload</code>。运营的项目管理、预算授权和授权读取拒绝原因为 <code>owner_required</code>。</td>
 <td>401</td>
 </tr>
 <tr>
@@ -2820,6 +2820,12 @@ tr:last-child td{border-bottom:0}
 <td>403/422</td>
 </tr>
 <tr>
+<td><code>GET /api/projects/{id}/authorizations</code></td>
+<td>当前店铺负责人</td>
+<td><code>{authorizations, allowed_actions}</code>，按批准时间倒序返回指定项目的授权</td>
+<td>401 未登录，403 运营或本机模式，404 项目不存在或不在当前店铺</td>
+</tr>
+<tr>
 <td><code>POST /api/projects/{id}/authorizations/{authorization_id}/revoke</code></td>
 <td>负责人</td>
 <td><code>status=revoked</code>，写授权撤回审计</td>
@@ -2840,8 +2846,8 @@ tr:last-child td{border-bottom:0}
 <tr>
 <td><code>POST /api/jobs</code></td>
 <td>正式非模拟供应商必须提供负责人批准的 <code>authorization_id</code>。项目、供应商、模型、媒体、操作、尺寸、质量、参考图及调用张数须符合冻结授权和剩余额度。项目编辑中的参考图须归属同一项目。</td>
-<td>任务绑定 <code>project_id_uuid</code>、授权、请求人和幂等键</td>
-<td>403 授权不匹配、失效或额度不足。404 参考图不存在或不属于本项目。409 幂等冲突。</td>
+<td>202 <code>{created:true, job}</code>，任务绑定项目、授权、请求人和幂等键。合法重放返回 202 <code>{created:false, job}</code>。</td>
+<td>403 缺少授权、授权不匹配、失效或额度不足。404 参考图不存在或不属于本项目。409 幂等冲突。</td>
 </tr>
 <tr>
 <td><code>POST /api/jobs/{id}/cancel</code>、<code>POST /api/jobs/{id}/recover</code></td>
@@ -2857,6 +2863,9 @@ tr:last-child td{border-bottom:0}
 </tr>
 </tbody>
 </table></div>
+<p>授权列表的 <code>allowed_actions</code> 为 <code>["authorization.read", "approval.budget"]</code>。<code>authorizations</code> 每项返回 UUID 字符串 <code>id</code>、<code>project_id</code>，字符串 <code>provider_id</code>、<code>model</code>、<code>modality</code>、<code>operation</code>、<code>size</code>、<code>quality</code>，整数 <code>max_calls</code>、<code>used_calls</code>、<code>max_images</code>、<code>used_images</code>，带时区的 ISO 8601 <code>expires_at</code>，以及 <code>status</code> 和 <code>scope</code>。<code>status</code> 为 <code>approved</code>、<code>revoked</code>、<code>expired</code> 或 <code>exhausted</code>。后两种在读取时根据有效期及剩余额度计算。<code>scope</code> 仅返回有效的可选字段 <code>count</code>（整数）与 <code>reference_asset_id</code>（UUID 字符串）。同店无授权的项目返回空数组，成员身份不能替代负责人权限。</p>
+<p>正式任务重放须由原请求人提交，且请求人仍能访问原项目。服务端比较归一化后的调用方字段及原任务的项目和授权绑定。同一请求返回原任务当前状态，即使授权后来撤回或用尽。重放无需再次排队或占用额度。复用幂等键但更改提示词、模型、项目、授权等字段时返回 409，响应不包含原任务。</p>
+<p>已登录的请求人在可访问项目提交新任务时，缺少授权、授权失效、范围不匹配或额度不足会返回 403。项目审计写入一条 <code>permission_denied</code>，使用 <code>authorization_invalid</code> 错误码及与响应 <code>X-Request-ID</code> 相同的服务端编号。运营访问授权列表而被拒绝时记录 <code>access_denied</code>。拒绝审计仅记录店铺、请求人、项目和允许的事件字段。</p>
 <p>Worker 使用独立服务身份。每次新提交按持久化任务复核授权范围并占用额度，进入供应商适配器前在派发锁内再次核对任务、授权和参考图归属。确认在调用前拒绝时，同一事务将任务置为失败、归还已占用的调用及图片额度并记录授权拒绝审计。负责人退出浏览器后，有效授权继续执行。已派发任务沿原请求保存和轮询，结果不明时保留额度待核对。拒绝审计记录服务端 request_id 和错误码。</p><h2 id="doc-decisions">重要决策</h2>
 <p>六项负责人决定于 2026-12-22 确认。具体取舍与影响见 <a href="adr/README.md">ADR 索引</a>。目标架构和配置初值见 <a href="#doc-architecture">ARCHITECTURE.md</a>。</p>
 

@@ -182,6 +182,20 @@ class Store:
             )
             return authorization
 
+    def project_authorizations(self, *, store_id: str, project_id: str) -> list[dict] | None:
+        with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute("""
+                SELECT a.id, p.id AS project_id, a.provider_id, a.model, a.modality, a.operation,
+                       a.size, a.quality, a.max_calls, a.max_images, a.used_calls, a.used_images,
+                       a.expires_at, a.status, a.scope
+                FROM projects p
+                LEFT JOIN execution_authorizations a ON a.store_id=p.store_id AND a.project_id=p.id
+                WHERE p.store_id=%s AND p.id=%s
+                ORDER BY a.approved_at DESC, a.id DESC
+            """, (store_id, project_id))
+            rows = cursor.fetchall()
+            return [dict(row) for row in rows if row["id"] is not None] if rows else None
+
     def create_project(self, *, store_id: str, created_by: str, name: str,
                        request_id: uuid.UUID | None = None) -> dict:
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
@@ -399,9 +413,14 @@ class Store:
                                  project_id=None, job_id=None, authorization_id=None, reason: str):
         """Write a safe denial event without persisting submitted credentials or prompts."""
         try:
-            with self.database() as connection:
+            with self.database() as connection, connection.cursor() as cursor:
                 resolved_project = uuid.UUID(str(project_id)) if project_id else None
                 resolved_job = uuid.UUID(str(job_id)) if job_id else None
+                if resolved_project and access:
+                    cursor.execute("SELECT 1 FROM projects WHERE store_id=%s AND id=%s",
+                                   (str(access.store_id), str(resolved_project)))
+                    if not cursor.fetchone():
+                        resolved_project = resolved_job = None
                 append_audit_event(
                     connection,
                     EventContext(request_id, store_id=access.store_id if access else None,
@@ -409,7 +428,11 @@ class Store:
                     AuditAction.PERMISSION_DENIED, object_type=ObjectType.JOB if resolved_job else ObjectType.PROJECT,
                     object_id=resolved_job or resolved_project,
                     outcome=AuditOutcome.DENIED,
-                    error_code=ErrorCode.PROJECT_ACCESS_DENIED if reason.startswith("project") else ErrorCode.AUTHORIZATION_INVALID,
+                    error_code=(
+                        ErrorCode.PROJECT_ACCESS_DENIED if reason.startswith("project") else
+                        ErrorCode.AUTHORIZATION_INVALID if reason.startswith("authorization") else
+                        ErrorCode.ACCESS_DENIED
+                    ),
                 )
         except (psycopg2.Error, ValueError):
             return

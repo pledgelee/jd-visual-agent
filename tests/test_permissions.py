@@ -125,6 +125,139 @@ class PermissionApiTests(unittest.TestCase):
             **payload, "project_id_uuid": project, "provider_base_url": PROVIDER.base_url, "adapter": PROVIDER.adapter,
         }, str(uuid4()), "fixture")[0]
 
+    def test_job_authorization_denials_are_audited_in_request_scope(self):
+        _, provider = self.generation()
+        project = self.project()
+        other = self.project("项目二")
+        grant = self.grant(project)
+        foreign_grant = self.grant(other)
+        operator, operator_id = self.operator()
+        self.assertEqual(self.owner.post(f"/api/projects/{project}/members", json={"user_id": operator_id}).status_code, 201)
+        store_id = self.owner.get("/api/auth/session").json()["store"]["id"]
+
+        for fields in ({}, {"authorization_id": str(uuid4())}, {"authorization_id": foreign_grant},
+                       {"authorization_id": grant, "model": "unapproved-fixture-model"}):
+            with self.subTest(fields=fields):
+                key = str(uuid4())
+                payload = self.job_input(project, None, prompt="private fixture prompt", idempotency_key=key)
+                del payload["authorization_id"]
+                response = operator.post("/api/jobs", json={**payload, **fields})
+                self.assertEqual(response.status_code, 403, response.text)
+                self.assertIsNone(self.store.job_by_request(key))
+                request_id = response.headers["X-Request-ID"]
+                with self.store.database() as connection, connection.cursor() as cursor:
+                    cursor.execute("""
+                        SELECT store_id, project_id, actor_id, object_type, object_id, action, result, error_code,
+                               usage, object_version, attempt_no, charge_record_id
+                        FROM audit_events WHERE request_id=%s
+                    """, (request_id,))
+                    self.assertEqual(cursor.fetchall(), [
+                        (store_id, project, operator_id, "project", project, "permission_denied", "denied",
+                         "authorization_invalid", {}, None, None, None),
+                    ])
+        self.assertFalse(provider.log.exists())
+
+    def test_scoped_job_replays_only_for_same_actor_project_and_request(self):
+        _, provider = self.generation()
+        project = self.project()
+        other = self.project("项目二")
+        grant = self.grant(project)
+        alternate_grant = self.grant(project)
+        operator, operator_id = self.operator()
+        self.assertEqual(self.owner.post(f"/api/projects/{project}/members", json={"user_id": operator_id}).status_code, 201)
+        payload = self.job_input(project.upper(), grant, idempotency_key=str(uuid4()))
+        created = operator.post("/api/jobs", json=payload)
+        self.assertEqual(created.status_code, 202, created.text)
+        self.assertTrue(created.json()["created"])
+        job_id = created.json()["job"]["id"]
+        record = self.store.job(job_id)
+        self.assertEqual((record["project_id_uuid"], record["requested_by"], record["authorization_id"]),
+                         (project, operator_id, grant))
+
+        replay_payload = {k: v for k, v in payload.items() if k not in ("count", "size", "quality", "modality", "operation")}
+        replay_payload["project_id"] = project
+        for initial_lookup in (record, None):
+            with self.subTest(initial_lookup_found=initial_lookup is not None):
+                with patch.object(Store, "job_by_request", return_value=initial_lookup):
+                    replay = operator.post("/api/jobs", json=replay_payload)
+                self.assertEqual(replay.status_code, 202, replay.text)
+                self.assertEqual(replay.json(), {"created": False, "job": created.json()["job"]})
+
+        for session, changes in (
+            (operator, {"prompt": "changed prompt"}), (operator, {"model": "changed-model"}),
+            (operator, {"project_id": other}), (operator, {"authorization_id": alternate_grant}),
+            (self.owner, {}),
+        ):
+            with self.subTest(changes=changes, original_actor=session is operator):
+                conflict = session.post("/api/jobs", json={**payload, **changes})
+                self.assertEqual(conflict.status_code, 409, conflict.text)
+                self.assertNotIn(job_id, conflict.text)
+                self.assertNotIn("job", conflict.json())
+
+        revoke = self.owner.post(f"/api/projects/{project}/authorizations/{grant}/revoke")
+        self.assertEqual(revoke.status_code, 200)
+        self.assertEqual(operator.post("/api/jobs", json=payload).json()["job"]["id"], job_id)
+        self.assertEqual(self.owner.delete(f"/api/projects/{project}/members/{operator_id}").status_code, 200)
+        denied = operator.post("/api/jobs", json=payload)
+        self.assertEqual(denied.status_code, 403, denied.text)
+        self.assertNotIn(job_id, denied.text)
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT count(*) FROM generation_jobs")
+            self.assertEqual(cursor.fetchone(), (1,))
+        self.assertFalse(provider.log.exists())
+
+    def test_authorization_list_is_owner_and_project_scoped(self):
+        project = self.project()
+        other = self.project("项目二")
+        operator, operator_id = self.operator()
+        self.assertEqual(self.owner.post(f"/api/projects/{project}/members", json={"user_id": operator_id}).status_code, 201)
+        url = f"/api/projects/{project}/authorizations"
+        self.assertEqual(self.owner.get(url).json()["authorizations"], [])
+        reference = str(uuid4())
+        approved = self.grant(project, operation="edit", scope={
+            "count": 2, "reference_asset_id": reference, "ignored": "private fixture value",
+        })
+        revoked = self.grant(project)
+        expired = self.grant(project)
+        exhausted = self.grant(project, scope={"count": 2})
+        foreign = self.grant(other)
+        self.assertEqual(self.owner.post(f"{url}/{revoked}/revoke").status_code, 200)
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("UPDATE execution_authorizations SET expires_at=clock_timestamp() WHERE id=%s", (expired,))
+            cursor.execute("UPDATE execution_authorizations SET used_calls=1, used_images=19 WHERE id=%s", (exhausted,))
+
+        response = self.owner.get(url)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["allowed_actions"], ["authorization.read", "approval.budget"])
+        rows = response.json()["authorizations"]
+        self.assertEqual([row["id"] for row in rows], [exhausted, expired, revoked, approved])
+        self.assertEqual([row["status"] for row in rows], ["exhausted", "expired", "revoked", "approved"])
+        self.assertEqual((rows[0]["used_calls"], rows[0]["used_images"]), (1, 19))
+        self.assertEqual(rows[-1], {
+            "id": approved, "project_id": project, "provider_id": PROVIDER.id, "model": "approved-model",
+            "modality": "image", "operation": "edit", "size": "1024x1024", "quality": "low",
+            "max_calls": 20, "used_calls": 0, "max_images": 20, "used_images": 0, "status": "approved",
+            "expires_at": rows[-1]["expires_at"], "scope": {"count": 2, "reference_asset_id": reference},
+        })
+        self.assertIsNotNone(datetime.fromisoformat(rows[-1]["expires_at"]).tzinfo)
+        self.assertNotIn(foreign, response.text)
+        self.assertEqual(self.owner.get(f"/api/projects/{uuid4()}/authorizations").status_code, 404)
+        self.assertIsNone(self.store.project_authorizations(store_id=str(uuid4()), project_id=project))
+        self.assertEqual(self.new_client().get(url).status_code, 401)
+        denied = operator.get(url)
+        self.assertEqual(denied.status_code, 403, denied.text)
+        self.assertNotIn(approved, denied.text)
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT project_id, actor_id, action, result, error_code FROM audit_events WHERE request_id=%s",
+                           (denied.headers["X-Request-ID"],))
+            self.assertEqual(cursor.fetchall(), [(project, operator_id, "permission_denied", "denied", "access_denied")])
+        owner_project = next(row for row in self.owner.get("/api/projects").json()["projects"] if row["id"] == project)
+        self.assertTrue({"job.create", "job.cancel", "asset.upload", "authorization.read"} <= set(owner_project["allowed_actions"]))
+        reasons = operator.get("/api/projects").json()["projects"][0]["denial_reasons"]
+        self.assertEqual(reasons, {action: "owner_required" for action in (
+            "project.manage", "approval.budget", "authorization.read",
+        )})
+
     def test_worker_denies_durable_job_outside_approved_scope(self):
         worker, provider = self.generation()
         project = self.project()

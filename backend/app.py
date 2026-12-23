@@ -307,7 +307,7 @@ def create_app() -> FastAPI:
             )
         except psycopg2.errors.UniqueViolation:
             raise HTTPException(409, "项目名称已存在") from None
-        return {"project": project, "allowed_actions": allowed_actions(access, project)[0]}
+        return {"project": project, "allowed_actions": allowed_actions(access, {"project_id": project["id"]})[0]}
 
     @app.get("/api/projects", dependencies=[Depends(require_schema)])
     def list_projects(request: Request):
@@ -318,10 +318,10 @@ def create_app() -> FastAPI:
             raise HTTPException(401, "请先登录")
         project_ids = None if access.role == "owner" else access.project_ids
         projects = store.projects(store_id=str(access.store_id), project_ids=project_ids)
-        return {"projects": [
-            {**project, "allowed_actions": allowed_actions(access, project)[0],
-             "denial_reasons": allowed_actions(access, project)[1]} for project in projects
-        ]}
+        for project in projects:
+            actions, reasons = allowed_actions(access, {"project_id": project["id"]})
+            project.update(allowed_actions=actions, denial_reasons=reasons)
+        return {"projects": projects}
 
     @app.post("/api/projects/{project_id}/members", status_code=201, dependencies=[Depends(require_schema)])
     def add_project_member(project_id: uuid.UUID, payload: ProjectMemberInput, request: Request):
@@ -367,6 +367,34 @@ def create_app() -> FastAPI:
         except psycopg2.errors.ForeignKeyViolation:
             raise HTTPException(404, "项目不存在") from None
         return {"authorization": authorization, "allowed_actions": ["job.create", "worker.execute"]}
+
+    @app.get("/api/projects/{project_id}/authorizations", dependencies=[Depends(require_schema)])
+    def list_authorizations(project_id: uuid.UUID, request: Request):
+        if not server:
+            raise HTTPException(403, "本机模式不提供正式调用授权")
+        access = enforce(request, "authorization.read", {"project_id": project_id})
+        authorizations = store.project_authorizations(store_id=str(access.store_id), project_id=str(project_id))
+        if authorizations is None:
+            raise HTTPException(404, "项目不存在")
+        now = datetime.now(timezone.utc)
+        for authorization in authorizations:
+            scope = authorization["scope"]
+            count = scope.get("count")
+            safe_scope = {"count": count} if type(count) is int and 1 <= count <= 4 else {}
+            reference = scope.get("reference_asset_id")
+            if isinstance(reference, str):
+                try:
+                    safe_scope["reference_asset_id"] = str(uuid.UUID(reference))
+                except ValueError:
+                    pass
+            authorization["scope"] = safe_scope
+            if authorization["status"] == "approved":
+                if authorization["expires_at"] <= now:
+                    authorization["status"] = "expired"
+                elif (authorization["used_calls"] >= authorization["max_calls"]
+                      or authorization["used_images"] + safe_scope.get("count", 1) > authorization["max_images"]):
+                    authorization["status"] = "exhausted"
+        return {"authorizations": authorizations, "allowed_actions": ["authorization.read", "approval.budget"]}
 
     @app.post("/api/projects/{project_id}/authorizations/{authorization_id}/revoke", dependencies=[Depends(require_schema)])
     def revoke_authorization(project_id: uuid.UUID, authorization_id: uuid.UUID, request: Request):
@@ -460,35 +488,63 @@ def create_app() -> FastAPI:
     @app.post("/api/jobs", status_code=202, dependencies=[Depends(require_schema)])
     def create_job(payload: JobInput, request: Request):
         data = payload.model_dump(mode="json", exclude={"idempotency_key"})
-        existing = store.job_by_request(str(payload.idempotency_key))
-        if existing:
-            original = {key: value for key, value in existing["request"].items() if key not in ("provider_base_url", "adapter")}
-            if original != data:
-                raise HTTPException(409, "相同请求编号对应了不同参数，请重新建立请求")
-            access = enforce(request, "job.read", existing) if server else None
-            return {"created": False, "job": public_job(existing, access)}
-        simulated = is_simulated_provider(registry.providers.get(payload.provider_id))
-        if server and not simulated and not payload.authorization_id:
-            raise HTTPException(403, "当前付费调用缺少有效的负责人授权")
+        key = str(payload.idempotency_key)
         project_uuid = None
-        if payload.project_id:
+        try:
+            project_uuid = uuid.UUID(payload.project_id)
+        except ValueError:
+            pass
+        scoped_project = str(project_uuid) if server and project_uuid else None
+        if scoped_project:
+            data["project_id"] = scoped_project
+
+        def project_access(action):
+            access = enforce(request, action, {"project_id": project_uuid}) if server else None
+            if scoped_project and project_uuid not in access.project_ids:
+                raise HTTPException(403, "当前项目不可见")
+            return access
+
+        def replay(record):
+            conflict = "相同请求编号对应了不同参数，请重新建立请求"
             try:
-                project_uuid = uuid.UUID(payload.project_id)
+                original = JobInput.model_validate({
+                    field: record["request"][field] for field in data if field in record["request"]
+                } | {"idempotency_key": key}).model_dump(mode="json", exclude={"idempotency_key"})
+                if record["project_id_uuid"] is not None:
+                    original["project_id"] = str(uuid.UUID(original["project_id"]))
             except ValueError:
-                if server and not simulated:
-                    raise HTTPException(403, "正式任务必须绑定可见项目")
-        access = enforce(request, "job.create", {"project_id": project_uuid}) if server else None
+                raise HTTPException(409, conflict) from None
+            if (original != data or record["project_id_uuid"] != scoped_project
+                    or record["authorization_id"] != data["authorization_id"]):
+                raise HTTPException(409, conflict)
+            access = project_access("job.read")
+            if scoped_project and record["requested_by"] != str(access.user_id):
+                raise HTTPException(409, conflict)
+            return {"created": False, "job": public_job(record, access)}
+
+        existing = store.job_by_request(key)
+        if existing:
+            return replay(existing)
+        simulated = is_simulated_provider(registry.providers.get(payload.provider_id))
+        missing_authorization = "当前付费调用缺少有效的负责人授权"
+        if server and not simulated and project_uuid is None:
+            raise HTTPException(403, "正式任务必须绑定可见项目" if payload.authorization_id else missing_authorization)
+        access = project_access("job.create")
         if server and not simulated:
-            authorization = (store.execution_authorization(
-                str(payload.authorization_id), project_id=str(project_uuid), request=data,
-            )[0] if payload.authorization_id and project_uuid else None)
-            if authorization is None:
-                raise HTTPException(403, "当前调用授权无效或超出批准范围")
-        if server and project_uuid is not None:
-            data["project_id_uuid"] = str(project_uuid)
-            data["requested_by"] = str(access.user_id)
             if payload.authorization_id:
-                data["authorization_id"] = str(payload.authorization_id)
+                _, denial = store.execution_authorization(
+                    str(payload.authorization_id), project_id=str(project_uuid), request=data,
+                )
+            else:
+                denial = "authorization_missing"
+            if denial:
+                store.record_permission_denial(
+                    request_id=request_id_for(request), access=access, action="job.create",
+                    project_id=project_uuid, reason=denial,
+                )
+                detail = (missing_authorization if denial == "authorization_missing"
+                          else "当前调用授权无效或超出批准范围")
+                raise HTTPException(403, detail)
         try:
             model = registry.model(payload.provider_id, payload.model)
         except ValueError as error:
@@ -509,15 +565,20 @@ def create_app() -> FastAPI:
         elif payload.reference_asset_id:
             raise HTTPException(400, "有参考图时请选择图片编辑")
         config = registry.configs[payload.provider_id]
-        data.update({"provider_base_url": config.base_url, "adapter": config.adapter})
-        fingerprint = hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        stored = {**data, "provider_base_url": config.base_url, "adapter": config.adapter}
+        if scoped_project:
+            stored.update(project_id_uuid=scoped_project, requested_by=str(access.user_id))
+        fingerprint = hashlib.sha256(json.dumps(stored, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         try:
             record, created = store.create_job(
-                data, str(payload.idempotency_key), fingerprint, request_id=request_id_for(request),
+                stored, key, fingerprint, request_id=request_id_for(request),
             )
         except ValueError as error:
+            existing = store.job_by_request(key)
+            if existing:
+                return replay(existing)
             raise HTTPException(409, str(error)) from error
-        return {"created": created, "job": public_job(record, access)}
+        return {"created": True, "job": public_job(record, access)} if created else replay(record)
 
     @app.post("/api/jobs/{job_id}/cancel", dependencies=[Depends(require_schema)])
     def cancel(job_id: uuid.UUID, request: Request):
