@@ -20,8 +20,9 @@ export function Dashboard({ api, identity, onLogout }: { api: Accounts; identity
   async function addMember(data: FormData) {
     const result = await api.addMember(value(data, "username").trim(), value(data, "display_name").trim());
     setMembers((current) => [...current, result.member]);
-    setNotice(result.invitation_token ? "成员已创建。一次性邀请凭证只显示这一次，请通过受控方式交给成员。" : "成员已创建。");
-    if (result.invitation_token) setNotice(`${result.invitation_token}（仅当前显示，请勿写入日志或浏览器存储）`);
+    setNotice(result.invitation_token
+      ? "成员已创建。一次性邀请码通过受控方式交给成员。页面刷新后无法再次查看。"
+      : "成员已创建。");
   }
 
   async function transfer(member: Member): Promise<void> {

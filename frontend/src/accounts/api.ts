@@ -68,7 +68,7 @@ export function createAccounts(mockOnly = import.meta.env.DEV && import.meta.env
   const request = async (path: string, init: RequestInit = {}): Promise<any> => {
     const headers = new Headers(init.headers);
     if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-    if (csrfToken && init.method && init.method !== "GET") headers.set("X-CSRF-Token", csrfToken);
+    if (csrfToken && init.method && init.method !== "GET") headers.set("X-JD-Session", csrfToken);
     const response = await fetch(path, { ...init, headers, credentials: "include" });
     let payload: any = {};
     try { payload = await response.json(); } catch { /* empty response */ }
@@ -92,10 +92,11 @@ export function createAccounts(mockOnly = import.meta.env.DEV && import.meta.env
       await request("/api/invitations/accept", { method: "POST", body: JSON.stringify({ token, password }) });
     },
     async changePassword(currentPassword, newPassword) {
-      await request("/api/auth/password", { method: "POST", body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }) });
+      await request("/api/auth/change-password", { method: "POST", body: JSON.stringify({ current_password: currentPassword, password: newPassword }) });
     },
     async resetPassword(token, newPassword) {
-      return await request("/api/auth/reset", { method: "POST", body: JSON.stringify({ token, new_password: newPassword }) }) as { reset_token?: string };
+      await request("/api/auth/reset-password", { method: "POST", body: JSON.stringify({ token, password: newPassword }) });
+      return {};
     },
     async members() {
       const result = await request("/api/members");
