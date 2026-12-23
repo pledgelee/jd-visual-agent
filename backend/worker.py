@@ -39,12 +39,21 @@ class Worker:
     def response_path(self, job_id: str) -> Path:
         return response_path(self.data_dir, job_id)
 
-    def save_response(self, job_id: str, result: ProviderResult) -> ProviderResult:
+    @staticmethod
+    def read_response(path: Path) -> tuple[ProviderResult, str | None]:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        poll_attempt_id = payload.pop("poll_attempt_id", None)
+        return ProviderResult(**payload), poll_attempt_id
+
+    def save_response(self, job_id: str, result: ProviderResult, poll_attempt_id: str | None = None) -> ProviderResult:
         target = self.response_path(job_id)
         with NamedTemporaryFile(mode="w", dir=target.parent, encoding="utf-8", suffix=".tmp", delete=False) as stream:
             temporary = Path(stream.name)
             try:
-                json.dump(asdict(result), stream, ensure_ascii=False)
+                payload = asdict(result)
+                if poll_attempt_id is not None:
+                    payload["poll_attempt_id"] = poll_attempt_id
+                json.dump(payload, stream, ensure_ascii=False)
                 stream.flush()
                 os.fsync(stream.fileno())
             except BaseException:
@@ -55,7 +64,7 @@ class Worker:
             # Publish only a complete file and keep the first saved response.
             os.link(temporary, target)
         except FileExistsError:
-            return ProviderResult(**json.loads(target.read_text(encoding="utf-8")))
+            return self.read_response(target)[0]
         finally:
             temporary.unlink(missing_ok=True)
         return result
@@ -84,8 +93,10 @@ class Worker:
             payload = job["request"]
             cached = self.response_path(job_id)
             if cached.is_file():
-                result = ProviderResult(**json.loads(cached.read_text(encoding="utf-8")))
-                if job.get("dispatch_id") and job["dispatch_receipt_status"] is None:
+                result, poll_attempt_id = self.read_response(cached)
+                if poll_attempt_id:
+                    self.store.record_poll_receipt(job_id, poll_attempt_id, result.status, result.usage)
+                elif job.get("dispatch_id") and job["dispatch_receipt_status"] is None:
                     self.store.record_submission_receipt(job_id, job["dispatch_id"], result.status,
                                                          result.remote_id, result.usage)
             elif job.get("recover_only"):
@@ -96,6 +107,8 @@ class Worker:
                     raise ProviderError("服务商配置已变更，请核对原任务的接口与模型")
                 provider = self.registry.providers[payload["provider_id"]]
                 if job.get("remote_pollable"):
+                    if job.get("dispatch_id") and job["dispatch_receipt_status"] is None:
+                        self.store.record_submission_receipt(job_id, job["dispatch_id"], "pending", remote_id, job["usage"])
                     attempt_id = self.store.begin_job_poll(job_id, self.id, remote_id)
                     try:
                         result = provider.poll(remote_id)
@@ -107,10 +120,10 @@ class Worker:
                                               error_code=ErrorCode.PROVIDER_FAILED)
                         return True
                     try:
-                        self.store.record_poll_receipt(attempt_id, result.status, result.usage)
+                        self.store.record_poll_receipt(job_id, attempt_id, result.status, result.usage)
                     finally:
                         if result.status == "succeeded":
-                            result = self.save_response(job_id, result)
+                            result = self.save_response(job_id, result, attempt_id)
                 else:
                     if server_mode() and not is_simulated_provider(provider):
                         raise ProviderError("当前服务尚未启用付费调用授权")
@@ -123,8 +136,10 @@ class Worker:
                     request = GenerationRequest(**{key: payload[key] for key in GenerationRequest.__dataclass_fields__})
                     self.store.prepare_job_submission(job_id, self.id)
                     dispatch_id = self.store.begin_job_dispatch(job_id, self.id)
-                    with self.store.dispatch_handoff(job_id, self.id, dispatch_id):
-                        result = provider.submit(request, reference)
+                    submit = provider.submit
+                    with self.store.dispatch_handoff(job_id, self.id, dispatch_id) as verify:
+                        verify()
+                        result = submit(request, reference)
                     if result.remote_id is not None and (
                         not isinstance(result.remote_id, str) or not result.remote_id.strip()
                         or not result.remote_id.isprintable() or len(result.remote_id.encode("utf-8")) > 1024
