@@ -12,24 +12,57 @@
  <main>
   <div class="page-heading"><div><p class="eyebrow">模型服务</p><h1>生图工作台</h1><p>选择服务商和模型，生成图片或根据参考图修改。</p></div><button id="newTask" class="button">新建任务</button></div>
   <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+  <section id="projectSection" class="panel project-panel" aria-labelledby="projectTitle" hidden>
+   <div>
+    <h2 id="projectTitle">当前项目</h2>
+    <label for="project">选择项目</label>
+    <select id="project" aria-describedby="projectHint"></select>
+    <p id="projectHint" class="hint" role="status"></p>
+   </div>
+   <div>
+    <form id="projectForm" hidden>
+     <label for="projectName">新项目名称</label>
+     <div class="field-action"><input id="projectName" required maxlength="200"><button id="createProject" class="button" type="submit">创建项目</button></div>
+    </form>
+    <p id="projectManageHint" class="hint"></p>
+   </div>
+  </section>
   <div class="workspace">
    <section class="panel controls" aria-labelledby="generationTitle">
     <h2 id="generationTitle">生成设置</h2>
     <form id="generationForm">
-     <label>服务商<select id="provider" required></select></label>
-     <label>媒体类型<select id="modality"><option value="image">图片</option></select></label>
+     <label for="provider">服务商</label><select id="provider" required></select>
+     <label for="modality">媒体类型</label><select id="modality"><option value="image">图片</option></select>
      <div class="label-row"><label for="model">模型</label><button id="refreshModels" type="button" class="text-button">刷新目录</button></div>
      <select id="model" aria-label="模型" required></select>
      <p id="modelHint" class="hint"></p>
-     <label>生成方式<select id="operation"><option value="generate">文字生图</option><option value="edit">参考图编辑</option></select></label>
-     <div class="two-fields"><label>尺寸<select id="size"></select></label><label>质量<select id="quality"></select></label></div>
-     <label>张数<select id="count"><option value="1">1 张</option><option value="2">2 张</option><option value="3">3 张</option><option value="4">4 张</option></select></label>
-     <div id="referenceArea" hidden><label>参考图<input id="referenceFile" type="file" accept="image/png,image/jpeg,image/webp"></label><div id="referencePreview" class="reference-preview" hidden><img id="referenceImage" alt="当前参考图"><span id="referenceLabel"></span><button id="clearReference" type="button" class="text-button">移除</button></div><p class="hint">PNG、JPEG、WebP，最大 30 MB。参考图上传到项目 MinIO，提交编辑时发送给选定服务商。</p></div>
+     <label for="operation">生成方式</label><select id="operation"><option value="generate">文字生图</option><option value="edit">参考图编辑</option></select>
+     <div class="two-fields"><div><label for="size">尺寸</label><select id="size"></select></div><div><label for="quality">质量</label><select id="quality"></select></div></div>
+     <label for="count">张数</label><select id="count"><option value="1">1 张</option><option value="2">2 张</option><option value="3">3 张</option><option value="4">4 张</option></select>
+     <div id="referenceArea" hidden><label>参考图<input id="referenceFile" type="file" accept="image/png,image/jpeg,image/webp" aria-describedby="referenceHint" disabled></label><div id="referencePreview" class="reference-preview" hidden><img id="referenceImage" alt="当前参考图"><span id="referenceLabel"></span><button id="clearReference" type="button" class="text-button">移除</button></div><p id="referenceHint" class="hint"></p></div>
      <label>画面要求<textarea id="prompt" rows="7" maxlength="12000" placeholder="描述商品、场景、构图和光线。编辑时写清需要修改和保留的内容。" required></textarea></label>
-     <p class="billing">点击提交后调用所选模型并产生供应商费用。实际费用以供应商使用记录为准。</p>
-     <button id="submit" class="button primary" type="submit" disabled>提交生成任务</button>
-     <p id="submitHint" class="hint">密钥由服务端读取。重复提交同一份请求会返回原任务，另一次生成可点击“新建任务”。</p>
     </form>
+    <section id="authorizationSection" class="authorization" aria-labelledby="authorizationTitle" hidden>
+     <h3 id="authorizationTitle">服务调用授权</h3>
+     <div id="authorizationSelection" hidden>
+      <label for="authorization">选择授权</label>
+      <select id="authorization" aria-describedby="authorizationHint"></select>
+      <dl id="authorizationSummary" class="grant-summary" hidden></dl>
+     </div>
+     <p id="authorizationHint" class="hint" role="status"></p>
+     <details id="grantDetails" hidden>
+      <summary>批准当前生成设置</summary>
+      <form id="authorizationForm">
+       <dl id="grantScope" class="grant-summary"></dl>
+       <div class="two-fields"><label>调用上限<input id="maxCalls" type="number" min="1" max="1000000" value="1" required></label><label>图片上限<input id="maxImages" type="number" min="1" max="1000000" value="1" required></label></div>
+       <label>到期时间（本地时间）<input id="expiresAt" type="datetime-local" required></label>
+       <button id="createAuthorization" class="button" type="submit" disabled>创建授权</button>
+      </form>
+     </details>
+    </section>
+    <p id="billing" class="billing">正式提交会调用所选模型并产生供应商费用。实际费用以供应商使用记录为准。</p>
+    <button id="submit" class="button primary" type="submit" form="generationForm" aria-describedby="submitHint" disabled>提交生成任务</button>
+    <p id="submitHint" class="hint" role="status">正在加载工作台设置。</p>
    </section>
    <section class="results" aria-labelledby="resultsTitle">
     <div class="results-heading"><h2 id="resultsTitle">生成记录</h2><span id="jobCount" class="hint">加载中</span></div>
