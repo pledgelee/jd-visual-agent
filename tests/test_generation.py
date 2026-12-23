@@ -95,12 +95,29 @@ class GenerationRecoveryTests(unittest.TestCase):
         self.assertEqual(len(self.store.saved), 1)
         self.assertFalse(self.worker.run_once())
 
+    def test_cache_write_failure_preserves_original_request_number_and_usage(self):
+        self.provider.result.usage = {"credits": 4}
+        # A directory at the final cache path makes the atomic file replacement fail.
+        self.worker.response_path(self.store.record["id"]).mkdir()
+        self.worker.run_once()
+        self.assertEqual(self.store.status, "save_failed")
+        self.assertEqual(self.store.record["remote_id"], "request-1")
+        self.assertEqual(self.store.record["usage"], {"credits": 4})
+        self.assertFalse(self.worker.run_once())
+        self.assertEqual(self.provider.calls, 1)
+
     def test_interrupted_submission_stays_uncertain_without_automatic_retry(self):
         self.provider.error = ProviderError("request interrupted", uncertain=True)
         self.worker.run_once()
         self.assertEqual(self.store.status, "uncertain")
         self.assertFalse(self.worker.run_once())
         self.assertEqual(self.provider.calls, 1)
+
+    def test_recovery_with_missing_cache_cannot_become_a_new_submission(self):
+        self.store.record["recover_only"] = True
+        self.worker.run_once()
+        self.assertEqual(self.store.status, "uncertain")
+        self.assertEqual(self.provider.calls, 0)
 
     def test_async_adapter_polls_remote_job_instead_of_resubmitting(self):
         completed = self.provider.result

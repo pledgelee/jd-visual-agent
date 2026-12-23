@@ -4,58 +4,91 @@ import uuid
 
 import botocore.session
 from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
 import psycopg2
 from psycopg2.extras import Json, RealDictCursor
+
+from backend.migrations import SchemaMismatch, check_schema
+from backend.settings import generation_storage
+
+
+class StorageUnavailable(RuntimeError):
+    pass
+
+
+class LeaseLost(RuntimeError):
+    pass
 
 
 class Store:
     @contextmanager
-    def database(self):
-        connection = psycopg2.connect(connect_timeout=8)
+    def database(self, connect_timeout: int = 8):
+        connection = psycopg2.connect(connect_timeout=connect_timeout)
         try:
             with connection:
                 yield connection
         finally:
             connection.close()
 
-    def initialize(self):
+    def check_schema(self):
+        with self.database() as connection, connection.cursor() as cursor:
+            check_schema(cursor)
+
+    def runtime_status(self) -> dict:
+        result = {"database": "unavailable", "schema": "unknown", "worker": "unknown",
+                  "last_heartbeat_at": None, "queue": None, "recent_job_error": None}
+        try:
+            with self.database(connect_timeout=2) as connection, connection.cursor() as cursor:
+                cursor.execute("SET LOCAL statement_timeout = '2s'")
+                result["database"] = "ok"
+                check_schema(cursor)
+                result["schema"] = "ok"
+                cursor.execute("""
+                    SELECT max(seen_at), COALESCE(max(seen_at) > now()-interval '90 seconds', false)
+                    FROM generation_worker_heartbeats
+                """)
+                heartbeat, fresh = cursor.fetchone()
+                cursor.execute("""
+                    SELECT status, count(*) FROM generation_jobs
+                    WHERE status IN ('queued', 'running', 'waiting', 'uncertain', 'save_failed') GROUP BY status
+                """)
+                counts = dict(cursor.fetchall())
+                cursor.execute("""
+                    SELECT id, status, updated_at FROM generation_jobs
+                    WHERE status IN ('failed', 'uncertain', 'save_failed') ORDER BY updated_at DESC LIMIT 1
+                """)
+                recent = cursor.fetchone()
+                result.update(
+                    worker="ok" if fresh else "stale",
+                    last_heartbeat_at=heartbeat.isoformat() if heartbeat else None,
+                    queue={key: counts.get(key, 0) for key in ("queued", "running", "waiting", "uncertain", "save_failed")},
+                    recent_job_error={"job_id": recent[0], "status": recent[1], "at": recent[2].isoformat()} if recent else None,
+                )
+        except SchemaMismatch:
+            result["schema"] = "migration_required"
+        except psycopg2.Error:
+            result["database"] = "unavailable"
+        return result
+
+    def heartbeat(self, worker_id: str):
         with self.database() as connection, connection.cursor() as cursor:
             cursor.execute("""
-                CREATE TABLE IF NOT EXISTS generation_jobs (
-                    id text PRIMARY KEY,
-                    project_id text NOT NULL,
-                    status text NOT NULL,
-                    request jsonb NOT NULL,
-                    idempotency_key text UNIQUE NOT NULL,
-                    fingerprint text NOT NULL,
-                    remote_id text,
-                    usage jsonb NOT NULL DEFAULT '{}',
-                    error text,
-                    claimed_by text,
-                    lease_until timestamptz,
-                    created_at timestamptz NOT NULL DEFAULT now(),
-                    updated_at timestamptz NOT NULL DEFAULT now()
-                );
-                CREATE INDEX IF NOT EXISTS generation_jobs_status_created ON generation_jobs(status, created_at);
-                CREATE TABLE IF NOT EXISTS generation_assets (
-                    id text PRIMARY KEY,
-                    job_id text REFERENCES generation_jobs(id),
-                    object_key text UNIQUE NOT NULL,
-                    mime text NOT NULL,
-                    byte_size bigint NOT NULL,
-                    metadata jsonb NOT NULL DEFAULT '{}',
-                    created_at timestamptz NOT NULL DEFAULT now()
-                );
-            """)
+                INSERT INTO generation_worker_heartbeats(worker_id) VALUES (%s)
+                ON CONFLICT (worker_id) DO UPDATE SET seen_at=now()
+            """, (worker_id,))
+
+    def clear_heartbeat(self, worker_id: str):
+        with self.database() as connection, connection.cursor() as cursor:
+            cursor.execute("DELETE FROM generation_worker_heartbeats WHERE worker_id=%s", (worker_id,))
 
     def create_job(self, payload: dict, idempotency_key: str, fingerprint: str) -> tuple[dict, bool]:
         job_id = str(uuid.uuid4())
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute("""
-                INSERT INTO generation_jobs(id, project_id, status, request, idempotency_key, fingerprint)
-                VALUES (%s, %s, 'queued', %s, %s, %s)
+                INSERT INTO generation_jobs(id, project_id, status, request, idempotency_key, fingerprint, output_storage)
+                VALUES (%s, %s, 'queued', %s, %s, %s, %s)
                 ON CONFLICT (idempotency_key) DO NOTHING RETURNING *
-            """, (job_id, payload["project_id"], Json(payload), idempotency_key, fingerprint))
+            """, (job_id, payload["project_id"], Json(payload), idempotency_key, fingerprint, generation_storage()))
             created = cursor.fetchone()
             if created:
                 return dict(created), True
@@ -88,12 +121,12 @@ class Store:
             cursor.execute("""
                 UPDATE generation_jobs SET status='waiting', updated_at=now(),
                     claimed_by=NULL, lease_until=NULL
-                WHERE status='running' AND lease_until < now() AND remote_id IS NOT NULL
+                WHERE status='running' AND lease_until <= now() AND remote_id IS NOT NULL AND NOT recover_only
             """)
             cursor.execute("""
                 UPDATE generation_jobs SET status='uncertain', error='执行进程中断，请核对供应商使用记录；已有响应可恢复保存',
-                    updated_at=now(), claimed_by=NULL
-                WHERE status='running' AND lease_until < now() AND remote_id IS NULL
+                    updated_at=now(), claimed_by=NULL, lease_until=NULL
+                WHERE status='running' AND lease_until <= now() AND (remote_id IS NULL OR recover_only)
             """)
             cursor.execute("""
                 WITH candidate AS (
@@ -108,27 +141,40 @@ class Store:
             row = cursor.fetchone()
             return dict(row) if row else None
 
-    def update_job(self, job_id: str, status: str, *, remote_id: str | None = None, usage: dict | None = None, error: str | None = None):
+    def update_job(self, job_id: str, status: str, *, worker_id: str, remote_id: str | None = None,
+                   usage: dict | None = None, error: str | None = None) -> bool:
         with self.database() as connection, connection.cursor() as cursor:
             cursor.execute("""
                 UPDATE generation_jobs SET status=%s, remote_id=COALESCE(%s,remote_id),
-                    usage=COALESCE(%s,usage), error=%s, updated_at=now(), claimed_by=NULL,
+                    usage=usage || %s, error=%s, updated_at=now(), claimed_by=NULL,
                     lease_until=CASE WHEN %s='waiting' THEN now()+interval '5 seconds' ELSE NULL END
-                WHERE id=%s
-            """, (status, remote_id, Json(usage) if usage is not None else None, error, status, job_id))
+                WHERE id=%s AND status='running' AND claimed_by=%s AND lease_until > clock_timestamp()
+            """, (status, remote_id, Json(usage or {}), error, status, job_id, worker_id))
+            return cursor.rowcount == 1
 
-    def renew(self, job_id: str, worker_id: str):
+    def renew(self, job_id: str, worker_id: str) -> bool:
         with self.database() as connection, connection.cursor() as cursor:
-            cursor.execute("UPDATE generation_jobs SET lease_until=now()+interval '10 minutes' WHERE id=%s AND claimed_by=%s AND status='running'", (job_id, worker_id))
+            cursor.execute("""
+                UPDATE generation_jobs SET lease_until=now()+interval '10 minutes'
+                WHERE id=%s AND claimed_by=%s AND status='running' AND lease_until > clock_timestamp()
+            """, (job_id, worker_id))
+            return cursor.rowcount == 1
 
     def cancel_job(self, job_id: str) -> bool:
         with self.database() as connection, connection.cursor() as cursor:
-            cursor.execute("UPDATE generation_jobs SET status='cancelled', updated_at=now() WHERE id=%s AND status='queued'", (job_id,))
+            cursor.execute("""
+                UPDATE generation_jobs SET status='cancelled', updated_at=now()
+                WHERE id=%s AND status='queued' AND NOT recover_only
+            """, (job_id,))
             return cursor.rowcount == 1
 
     def recover_job(self, job_id: str) -> bool:
         with self.database() as connection, connection.cursor() as cursor:
-            cursor.execute("UPDATE generation_jobs SET status='queued', error=NULL, updated_at=now() WHERE id=%s AND status IN ('save_failed','uncertain')", (job_id,))
+            cursor.execute("""
+                UPDATE generation_jobs SET status='queued', recover_only=true, error=NULL,
+                    claimed_by=NULL, lease_until=NULL, updated_at=now()
+                WHERE id=%s AND status IN ('save_failed','uncertain')
+            """, (job_id,))
             return cursor.rowcount == 1
 
     def assets(self, job_id: str) -> list[dict]:
@@ -142,25 +188,68 @@ class Store:
             row = cursor.fetchone()
             return dict(row) if row else None
 
-    def save_asset(self, asset_id: str, object_key: str, mime: str, content: bytes, *, job_id: str | None = None, metadata: dict | None = None) -> dict:
-        self.s3().put_object(Bucket=os.environ["MINIO_BUCKET"], Key=object_key, Body=content, ContentType=mime)
+    def save_asset(self, asset_id: str, object_key: str, mime: str, content: bytes, *,
+                   job_id: str | None = None, metadata: dict | None = None,
+                   storage_location: str = "private", worker_id: str | None = None) -> dict:
+        bucket = self.bucket(storage_location)
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            if worker_id is not None:
+                cursor.execute("""
+                    SELECT id FROM generation_jobs
+                    WHERE id=%s AND status='running' AND claimed_by=%s AND lease_until > clock_timestamp()
+                    FOR UPDATE
+                """, (job_id, worker_id))
+                if not cursor.fetchone():
+                    raise LeaseLost("Generation job lease expired")
             cursor.execute("""
-                INSERT INTO generation_assets(id,job_id,object_key,mime,byte_size,metadata)
-                VALUES (%s,%s,%s,%s,%s,%s)
-                ON CONFLICT (id) DO UPDATE SET metadata=EXCLUDED.metadata
+                INSERT INTO generation_assets(id,job_id,object_key,mime,byte_size,metadata,storage_location)
+                VALUES (%s,%s,%s,%s,%s,%s,%s)
+                ON CONFLICT (id) DO NOTHING
                 RETURNING *
-            """, (asset_id, job_id, object_key, mime, len(content), Json(metadata or {})))
-            return dict(cursor.fetchone())
+            """, (asset_id, job_id, object_key, mime, len(content), Json(metadata or {}), storage_location))
+            asset = cursor.fetchone()
+            if asset is None:
+                cursor.execute("SELECT * FROM generation_assets WHERE id=%s", (asset_id,))
+                existing = cursor.fetchone()
+                if (existing["storage_location"], existing["object_key"], existing["job_id"]) != (storage_location, object_key, job_id):
+                    raise ValueError("Asset ID belongs to another storage location, key or job")
+                return dict(existing)
+            try:
+                self.s3().put_object(Bucket=bucket, Key=object_key, Body=content, ContentType=mime)
+            except (BotoCoreError, ClientError, KeyError, ValueError):
+                raise StorageUnavailable("素材写入失败，请检查目标存储后重试") from None
+            return dict(asset)
 
     def read_asset(self, asset: dict) -> bytes:
-        response = self.s3().get_object(Bucket=os.environ["MINIO_BUCKET"], Key=asset["object_key"])
         try:
-            return response["Body"].read()
-        finally:
-            response["Body"].close()
+            response = self.s3().get_object(Bucket=self.bucket(asset["storage_location"]), Key=asset["object_key"])
+            try:
+                return response["Body"].read()
+            finally:
+                response["Body"].close()
+        except (BotoCoreError, ClientError, KeyError, ValueError):
+            raise StorageUnavailable("素材读取失败，请检查原存储") from None
 
-    def s3(self):
+    @staticmethod
+    def bucket(storage_location: str) -> str:
+        public = os.environ.get("MINIO_BUCKET")
+        if storage_location == "public" and public:
+            return public
+        if storage_location == "private":
+            private = os.environ.get("MINIO_PRIVATE_BUCKET")
+            if private and private != public:
+                return private
+        raise StorageUnavailable("素材存储未配置或公开桶与内部桶相同")
+
+    def storage_status(self, storage_location: str) -> str:
+        try:
+            bucket = self.bucket(storage_location)
+            self.s3(probe=True).head_bucket(Bucket=bucket)
+        except (BotoCoreError, ClientError, KeyError, ValueError, StorageUnavailable):
+            return "unavailable"
+        return "ok"
+
+    def s3(self, *, probe: bool = False):
         secure = os.environ.get("MINIO_SECURE", "false").lower() == "true"
         endpoint = os.environ["MINIO_ENDPOINT"]
         if not endpoint.startswith(("http://", "https://")):
@@ -169,5 +258,6 @@ class Store:
             "s3", endpoint_url=endpoint, region_name=os.environ.get("MINIO_REGION", "us-east-1"),
             aws_access_key_id=os.environ["MINIO_ACCESS_KEY"], aws_secret_access_key=os.environ["MINIO_SECRET_KEY"],
             config=Config(signature_version="s3v4", proxies={}, s3={"addressing_style": "path"},
-                          connect_timeout=10, read_timeout=60, retries={"max_attempts": 2}),
+                          connect_timeout=2 if probe else 10, read_timeout=2 if probe else 60,
+                          retries={"total_max_attempts": 1 if probe else 3}),
         )

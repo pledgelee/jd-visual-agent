@@ -11,6 +11,27 @@ PROFILE = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / ".local/share"))
 DATA_DIR = Path(os.environ.get("JD_GENERATION_DATA", str(PROFILE / "generation")))
 
 
+def server_mode() -> bool:
+    mode = os.environ.get("JD_RUNTIME_MODE", "local")
+    if mode not in ("local", "server"):
+        raise ValueError("JD_RUNTIME_MODE must be local or server")
+    return mode == "server"
+
+
+def runtime_data_dir() -> Path:
+    configured = os.environ.get("JD_GENERATION_DATA")
+    if server_mode() and not configured:
+        raise ValueError("Set JD_GENERATION_DATA to the shared protected data directory")
+    directory = Path(configured).resolve() if configured else DATA_DIR.resolve()
+    if directory.is_relative_to((ROOT / "frontend").resolve()):
+        raise ValueError("JD_GENERATION_DATA must be outside static files")
+    return directory
+
+
+def generation_storage() -> str:
+    return "private" if server_mode() or os.environ.get("MINIO_PRIVATE_BUCKET") else "public"
+
+
 @dataclass(frozen=True)
 class ProviderConfig:
     id: str
@@ -34,7 +55,7 @@ class ProviderConfig:
             return configured.strip()
         if not self.credential_file:
             raise ValueError(f"请配置服务商 {self.id} 的密钥环境变量")
-        if os.name != "nt":
+        if os.name != "nt" or server_mode():
             raise ValueError(f"请通过 {self.api_key_env} 提供服务端密钥")
         # 项目 Windows 凭据沿用本机 DPAPI，文件内容只可由原 Windows 用户解密。
         import win32crypt
