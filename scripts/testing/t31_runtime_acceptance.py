@@ -1,4 +1,4 @@
-"""Run T-31 acceptance cases through the Windows local services fixture."""
+﻿"""Run T-31 acceptance cases through the Windows local services fixture."""
 
 import argparse
 from contextlib import closing, contextmanager
@@ -65,7 +65,9 @@ def configure(root):
         JD_PROVIDER_CONFIG=str(config),
         JD_RUNTIME_MODE="server",
         JD_PUBLIC_ORIGIN=f"https://{SITE}",
-        JD_SETUP_CODE=secrets.token_urlsafe(32),
+        JD_WORKBENCH_USERNAME="qa",
+        JD_WORKBENCH_PASSWORD=secrets.token_urlsafe(18),
+        JD_SESSION_TOKEN=secrets.token_urlsafe(18),
         JD_HEALTH_TOKEN=secrets.token_urlsafe(18),
         MINIO_PRIVATE_BUCKET=os.environ["JD_QA_PRIVATE_BUCKET"],
     )
@@ -121,9 +123,9 @@ class Runtime:
         self.db = Store()
         self.public = os.environ["MINIO_BUCKET"]
         self.private = os.environ["MINIO_PRIVATE_BUCKET"]
-        self.owner = {"username": "qa", "password": secrets.token_urlsafe(18)}
+        self.auth = (os.environ["JD_WORKBENCH_USERNAME"], os.environ["JD_WORKBENCH_PASSWORD"])
         self.bearer = {"Authorization": f"Bearer {os.environ['JD_HEALTH_TOKEN']}"}
-        self.post_headers = {"Origin": os.environ["JD_PUBLIC_ORIGIN"]}
+        self.post_headers = {"X-JD-Session": os.environ["JD_SESSION_TOKEN"]}
 
     @contextmanager
     def application(self, role, name, *args):
@@ -143,7 +145,7 @@ class Runtime:
     def web(self, name):
         port = local_port()
         with self.application("web", name, "--port", str(port)) as process, httpx.Client(
-            base_url=f"http://{LOOPBACK}:{port}", headers={"Host": SITE}, timeout=12, trust_env=False,
+            base_url=f"http://{LOOPBACK}:{port}", headers={"Host": SITE}, auth=self.auth, timeout=12, trust_env=False,
         ) as client:
             def live():
                 try:
@@ -152,16 +154,6 @@ class Runtime:
                     return False
 
             await_ready(process.launcher, "T-31 Web", live)
-            # Only this isolated HTTP client plays the role of the TLS-terminating proxy.
-            setup = require_status(client.get("/api/setup"), 200)
-            self.post_headers["X-JD-Session"] = setup.json()["csrf_token"]
-            client.headers["Cookie"] = "jd_session=" + setup.cookies["jd_session"]
-            if not setup.json()["initialized"]:
-                data = dict(self.owner, store_name="QA", display_name="QA", setup_code=os.environ["JD_SETUP_CODE"])
-                require_status(client.post("/api/setup", headers=self.post_headers, json=data), 200)
-            login = require_status(client.post("/api/auth/login", headers=self.post_headers, json=self.owner), 200)
-            client.headers["Cookie"] = "jd_session=" + login.cookies["jd_session"]
-            self.post_headers["X-JD-Session"] = login.json()["csrf_token"]
             yield client, process
 
     def worker(self, name):
@@ -228,7 +220,7 @@ class Runtime:
             result = body.read()
         assert result == image_bytes()
         assert require_status(client.get(asset["url"]), 200).content == result
-        require_status(client.get(asset["url"], headers={"Cookie": ""}), 401)
+        require_status(client.get(asset["url"], auth=None), 401)
         with closing(s3_client(os.environ, signed=False)) as anonymous:
             try:
                 unexpected = anonymous.get_object(Bucket=self.private, Key=key)
