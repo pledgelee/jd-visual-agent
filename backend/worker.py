@@ -9,6 +9,8 @@ import threading
 import time
 import uuid
 
+import httpx
+
 from backend.events import ErrorCode, JobPhase
 from backend.media import MEDIA_EXTENSIONS, inspect_output, output_bytes
 from backend.migrations import SchemaMismatch
@@ -70,10 +72,10 @@ class Worker:
     def run_once(self) -> bool:
         job = self.store.claim(self.id)
         if not job:
+            self.store.reconcile_asset_intent()
             return False
         job_id = job["id"]
         result = None
-        observations = ()
         remote_id = job["remote_id"]
         finished = threading.Event()
         lease_thread = threading.Thread(target=self.renew_lease, args=(job_id, finished), daemon=True)
@@ -83,6 +85,9 @@ class Worker:
             cached = self.response_path(job_id)
             if cached.is_file():
                 result = ProviderResult(**json.loads(cached.read_text(encoding="utf-8")))
+                if job.get("dispatch_id") and job["dispatch_receipt_status"] is None:
+                    self.store.record_submission_receipt(job_id, job["dispatch_id"], result.status,
+                                                         result.remote_id, result.usage)
             elif job.get("recover_only"):
                 raise ProviderError("已有响应无法读取，请核对原任务", uncertain=True)
             else:
@@ -90,9 +95,22 @@ class Worker:
                 if config.base_url != payload["provider_base_url"] or config.adapter != payload["adapter"]:
                     raise ProviderError("服务商配置已变更，请核对原任务的接口与模型")
                 provider = self.registry.providers[payload["provider_id"]]
-                if remote_id:
-                    result = provider.poll(remote_id)
-                    observations = (JobPhase.RESPONDED,)
+                if job.get("remote_pollable"):
+                    attempt_id = self.store.begin_job_poll(job_id, self.id, remote_id)
+                    try:
+                        result = provider.poll(remote_id)
+                    except (ProviderError, httpx.TransportError) as error:
+                        if isinstance(error, ProviderError) and not error.uncertain:
+                            raise
+                        message = str(error) if isinstance(error, ProviderError) else "上游查询暂时中断，将沿原任务编号重试"
+                        self.store.update_job(job_id, "waiting", worker_id=self.id, error=message,
+                                              error_code=ErrorCode.PROVIDER_FAILED)
+                        return True
+                    try:
+                        self.store.record_poll_receipt(attempt_id, result.status, result.usage)
+                    finally:
+                        if result.status == "succeeded":
+                            result = self.save_response(job_id, result)
                 else:
                     if server_mode() and not is_simulated_provider(provider):
                         raise ProviderError("当前服务尚未启用付费调用授权")
@@ -104,17 +122,25 @@ class Worker:
                         reference = (self.store.read_asset(asset), asset["mime"])
                     request = GenerationRequest(**{key: payload[key] for key in GenerationRequest.__dataclass_fields__})
                     self.store.prepare_job_submission(job_id, self.id)
-                    result = provider.submit(request, reference)
-                    observations = (JobPhase.SUBMITTED, JobPhase.RESPONDED)
-                if result.status == "succeeded":
-                    result = self.save_response(job_id, result)
+                    dispatch_id = self.store.begin_job_dispatch(job_id, self.id)
+                    with self.store.dispatch_handoff(job_id, self.id, dispatch_id):
+                        result = provider.submit(request, reference)
+                    if result.remote_id is not None and (
+                        not isinstance(result.remote_id, str) or not result.remote_id.strip()
+                        or not result.remote_id.isprintable() or len(result.remote_id.encode("utf-8")) > 1024
+                    ):
+                        result.remote_id = None
+                    try:
+                        self.store.record_submission_receipt(job_id, dispatch_id, result.status, result.remote_id, result.usage)
+                    finally:
+                        if result.status == "succeeded":
+                            result = self.save_response(job_id, result)
             remote_id = remote_id or result.remote_id
             if result.status == "pending":
                 if not remote_id:
                     raise ProviderError("异步服务未返回任务编号", uncertain=True)
                 self.store.update_job(
                     job_id, "waiting", worker_id=self.id, remote_id=remote_id, usage=result.usage,
-                    observations=observations,
                 )
                 return True
             if not result.outputs:
@@ -134,7 +160,7 @@ class Worker:
                 )
             self.store.update_job(
                 job_id, "succeeded", worker_id=self.id, remote_id=remote_id, usage=result.usage,
-                phase=JobPhase.SAVED, observations=observations,
+                phase=JobPhase.SAVED,
             )
         except ProviderError as error:
             self.store.update_job(
@@ -148,7 +174,7 @@ class Worker:
             message = "结果保存失败，请检查响应缓存或核对原任务" if result is not None else "执行中断，请核对供应商使用记录后再处理"
             self.store.update_job(job_id, status, worker_id=self.id, error=message,
                                   remote_id=remote_id or (result.remote_id if result else None),
-                                  usage=result.usage if result else None, observations=observations,
+                                  usage=result.usage if result else None,
                                   error_code=ErrorCode.SAVE_FAILED if result else ErrorCode.PROVIDER_FAILED)
             logger.error("Generation job %s ended with %s", job_id, status)
         finally:

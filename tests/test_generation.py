@@ -1,4 +1,5 @@
 import base64
+from contextlib import nullcontext
 from io import BytesIO
 from pathlib import Path
 import os
@@ -39,6 +40,24 @@ class FakeStore:
         self.record.update(fields)
 
     def prepare_job_submission(self, job_id, worker_id):
+        pass
+
+    def begin_job_dispatch(self, job_id, worker_id):
+        return "test-dispatch"
+
+    def dispatch_handoff(self, job_id, worker_id, dispatch_id):
+        return nullcontext()
+
+    def begin_job_poll(self, job_id, worker_id, remote_id):
+        return "test-poll"
+
+    def record_submission_receipt(self, job_id, dispatch_id, status, remote_id, usage):
+        self.record.update(remote_id=remote_id, usage=usage, remote_pollable=status == "pending" and bool(remote_id))
+
+    def record_poll_receipt(self, attempt_id, status, usage):
+        self.record.update(usage=usage)
+
+    def reconcile_asset_intent(self):
         pass
 
     def asset(self, asset_id):

@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 import os
 from pathlib import Path
 import socket
@@ -16,15 +17,17 @@ from unittest.mock import patch
 import uuid
 
 from fastapi.testclient import TestClient
+import httpx
 import psycopg2
 from psycopg2 import sql
 
 from backend.app import create_app
 from backend.migrations import MIGRATIONS, migrate
-from backend.providers.base import ProviderResult
+from backend.providers.base import ProviderError, ProviderResult
 from backend.store import StorageUnavailable, Store
 from backend.worker import Worker
 from ops import start_generation
+from scripts.testing.t31_provider import image_bytes, RecordingProvider
 
 
 @contextmanager
@@ -107,6 +110,376 @@ class RuntimeDatabaseTests(unittest.TestCase):
         with self.store.database() as connection, connection.cursor() as cursor:
             cursor.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(self.schema)))
 
+    def recording_job(self, model):
+        with self.store.database() as connection, connection.cursor() as cursor:
+            migrate(cursor)
+        directory = tempfile.TemporaryDirectory(dir=os.environ["JD_QA_ROOT"])
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        config = SimpleNamespace(id="recording", base_url="https://recording.invalid", adapter="fixture")
+        provider = RecordingProvider(config)
+        provider.log = root / "provider-events.jsonl"
+        registry = SimpleNamespace(configs={config.id: config}, providers={config.id: provider})
+        job, _ = self.store.create_job({
+            "project_id": "isolated", "provider_id": config.id, "provider_base_url": config.base_url,
+            "adapter": config.adapter, "model": model, "modality": "image", "operation": "generate",
+            "prompt": "fixture", "size": "1024x1024", "quality": "low", "count": 1,
+        }, "recorded-request", "fingerprint")
+        return job["id"], Worker(self.store, registry, root), provider
+
+    def expire_lease(self, job_id):
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("UPDATE generation_jobs SET lease_until=now()-interval '1 second' WHERE id=%s", (job_id,))
+
+    def test_fenced_worker_cannot_submit_after_preparing_a_request(self):
+        job_id, worker, provider = self.recording_job("async")
+        prepare = self.store.prepare_job_submission
+
+        def fence_after_prepare(*args):
+            prepare(*args)
+            self.expire_lease(job_id)
+            self.assertIsNone(self.store.claim("replacement"))
+
+        with patch.object(self.store, "prepare_job_submission", side_effect=fence_after_prepare):
+            self.assertTrue(worker.run_once())
+        self.assertFalse(provider.log.exists(), "the fenced worker submitted to the provider")
+        self.assertEqual(self.store.job(job_id)["status"], "uncertain")
+
+    def test_worker_fenced_after_dispatch_commit_cannot_call_the_provider(self):
+        job_id, worker, provider = self.recording_job("async")
+        begin = self.store.begin_job_dispatch
+
+        def fence_after_commit(*args):
+            dispatch_id = begin(*args)
+            self.expire_lease(job_id)
+            self.assertIsNone(self.store.claim("replacement"))
+            self.assertEqual(self.store.job(job_id)["status"], "uncertain")
+            return dispatch_id
+
+        with patch.object(self.store, "begin_job_dispatch", side_effect=fence_after_commit):
+            self.assertTrue(worker.run_once())
+        self.assertFalse(provider.log.exists(), "a fenced job reached the provider")
+
+    def test_expired_lease_is_not_reclaimed_inside_the_dispatch_handoff(self):
+        job_id, worker, provider = self.recording_job("async")
+        submit = provider.submit
+
+        def claim_during_submit(*args):
+            self.expire_lease(job_id)
+            self.assertIsNone(self.store.claim("replacement"))
+            self.assertEqual(self.store.job(job_id)["claimed_by"], worker.id)
+            return submit(*args)
+
+        with patch.object(provider, "submit", side_effect=claim_during_submit):
+            self.assertTrue(worker.run_once())
+        claimed = self.store.claim("poller")
+        self.assertIsNotNone(claimed)
+        self.assertEqual((claimed["id"], claimed["remote_id"]), (job_id, "qa-remote-async"))
+        self.assertEqual(len(provider.log.read_text().splitlines()), 1)
+
+    def test_late_submit_receipt_survives_lease_expiry(self):
+        job_id, worker, provider = self.recording_job("async")
+        receipt = self.store.record_submission_receipt
+
+        def expire_before_receipt(*args):
+            self.expire_lease(job_id)
+            self.assertIsNone(self.store.claim("replacement"))
+            self.assertEqual(self.store.job(job_id)["status"], "uncertain")
+            return receipt(*args)
+
+        with patch.object(self.store, "record_submission_receipt", side_effect=expire_before_receipt):
+            self.assertTrue(worker.run_once())
+        saved = self.store.job(job_id)
+        self.assertEqual((saved["status"], saved["remote_id"], saved["usage"]),
+                         ("uncertain", "qa-remote-async", {"accepted": 1}))
+        client = TestClient(create_app())
+        self.addCleanup(client.close)
+        self.assertTrue(client.get(f"/api/jobs/{job_id}").json()["can_recover"])
+        token = client.get("/api/session").json()["token"]
+        recovery = client.post(f"/api/jobs/{job_id}/recover", headers={"X-JD-Session": token})
+        self.assertEqual(recovery.json(), {"status": "queued", "action": "poll_existing_request"})
+        cancel = client.post(f"/api/jobs/{job_id}/cancel", headers={"X-JD-Session": token})
+        self.assertEqual(cancel.status_code, 409)
+        claimed = self.store.claim("poller")
+        self.assertEqual((claimed["id"], claimed["remote_id"]), (job_id, "qa-remote-async"))
+        self.assertEqual([json.loads(line)["operation"] for line in provider.log.read_text().splitlines()], ["submit"])
+
+    def test_recovered_cache_keeps_submission_and_response_audit_evidence(self):
+        if not os.environ.get("JD_QA_PRIVATE_BUCKET"):
+            self.skipTest("requires isolated S3Proxy")
+        job_id, worker, provider = self.recording_job("sync")
+        save_response = worker.save_response
+
+        def interrupt_after_cache(*args):
+            save_response(*args)
+            raise SystemExit("simulated process interruption after response cache publication")
+
+        with patch.object(worker, "save_response", side_effect=interrupt_after_cache), self.assertRaises(SystemExit):
+            worker.run_once()
+        self.expire_lease(job_id)
+        self.assertIsNone(self.store.claim("replacement"))
+        self.assertTrue(self.store.recover_job(job_id))
+        with patch.dict(os.environ, {"MINIO_PRIVATE_BUCKET": os.environ["JD_QA_PRIVATE_BUCKET"]}):
+            Worker(self.store, worker.registry, worker.data_dir).run_once()
+        self.assertEqual(self.store.job(job_id)["status"], "succeeded")
+        self.assertEqual(len(self.store.assets(job_id)), 1)
+        self.assertEqual(len(provider.log.read_text().splitlines()), 1)
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT action FROM events WHERE object_id=%s ORDER BY id", (job_id,))
+            phases = [row[0] for row in cursor]
+        self.assertEqual([phase for phase in phases if phase in ("submitted", "responded", "saved")],
+                         ["submitted", "responded", "saved"])
+
+    def test_receipt_commit_failure_can_be_reconciled_from_the_response_cache(self):
+        private = os.environ.get("JD_QA_PRIVATE_BUCKET")
+        if not private:
+            self.skipTest("requires isolated S3Proxy")
+        job_id, worker, provider = self.recording_job("sync")
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("""
+                CREATE FUNCTION reject_receipt_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'fixture rejects receipt commit' USING ERRCODE='23514'; END; $$;
+                CREATE CONSTRAINT TRIGGER reject_receipt_commit AFTER UPDATE ON generation_jobs
+                    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+                    WHEN (OLD.dispatch_receipt_status IS NULL AND NEW.dispatch_receipt_status IS NOT NULL)
+                    EXECUTE FUNCTION reject_receipt_commit();
+            """)
+        with patch.dict(os.environ, {"MINIO_PRIVATE_BUCKET": private}):
+            worker.run_once()
+            self.assertTrue(worker.response_path(job_id).is_file())
+            self.assertEqual(self.store.job(job_id)["status"], "save_failed")
+            self.assertEqual(self.store.assets(job_id), [])
+            with self.store.database() as connection, connection.cursor() as cursor:
+                cursor.execute("DROP TRIGGER reject_receipt_commit ON generation_jobs")
+            self.assertTrue(self.store.recover_job(job_id))
+            Worker(self.store, worker.registry, worker.data_dir).run_once()
+        self.assertEqual(self.store.job(job_id)["status"], "succeeded")
+        self.assertEqual(len(provider.log.read_text().splitlines()), 1)
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT action FROM events WHERE object_id=%s AND action IN ('submitted','responded') ORDER BY id",
+                           (job_id,))
+            self.assertEqual(cursor.fetchall(), [("submitted",), ("responded",)])
+
+    def test_migration_only_queues_legacy_inflight_rows_for_safe_polling(self):
+        with tempfile.TemporaryDirectory() as directory:
+            prior = Path(directory)
+            for path in sorted(MIGRATIONS.glob("*.sql"))[:6]:
+                (prior / path.name).write_bytes(path.read_bytes())
+            with patch("backend.migrations.MIGRATIONS", prior):
+                with self.store.database() as connection, connection.cursor() as cursor:
+                    migrate(cursor)
+        rows = [
+            ("old-running-async", "running", "async-1", "async_vendor", False, "waiting"),
+            ("old-waiting-async", "waiting", "async-2", "async_vendor", False, "waiting"),
+            ("old-running-sync", "running", "request-3", "openai_images", False, "uncertain"),
+            ("old-waiting-unknown", "waiting", None, "async_vendor", False, "uncertain"),
+            ("old-save-failed", "save_failed", "request-4", "async_vendor", False, "uncertain"),
+            ("old-recovery", "running", "async-5", "async_vendor", True, "uncertain"),
+        ]
+        with self.store.database() as connection, connection.cursor() as cursor:
+            for job_id, status, remote_id, adapter, recover_only, _ in rows:
+                cursor.execute("""
+                    INSERT INTO generation_jobs(id, project_id, status, request, idempotency_key, fingerprint,
+                                                remote_id, usage, claimed_by, lease_until, recover_only)
+                    VALUES (%s, 'isolated', %s, jsonb_build_object('adapter', %s::text), %s, 'digest', %s,
+                            '{"credits":7}', 'stopped-worker', now()+interval '5 minutes', %s)
+                """, (job_id, status, adapter, job_id, remote_id, recover_only))
+            migrate(cursor)
+        for job_id, _, remote_id, _, _, expected in rows:
+            with self.subTest(job_id=job_id):
+                migrated = self.store.job(job_id)
+                self.assertEqual((migrated["status"], migrated["remote_id"], migrated["usage"]),
+                                 (expected, remote_id, {"credits": 7}))
+                self.assertIsNone(migrated["claimed_by"])
+                self.assertIsNone(migrated["lease_until"])
+        client = TestClient(create_app(), raise_server_exceptions=False)
+        self.addCleanup(client.close)
+        response = client.get("/api/jobs")
+        self.assertEqual(response.status_code, 200)
+        original = next(job for job in response.json()["jobs"] if job["id"] == "old-running-sync")
+        self.assertEqual((original["status"], original["can_recover"]), ("uncertain", False))
+
+    def test_pending_receipt_remains_pollable_after_its_projection_commit_fails(self):
+        if not os.environ.get("JD_QA_PRIVATE_BUCKET"):
+            self.skipTest("requires isolated S3Proxy")
+        job_id, worker, provider = self.recording_job("async")
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("""
+                CREATE FUNCTION reject_pending_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'fixture rejects pending receipt projection' USING ERRCODE='23514'; END; $$;
+                CREATE CONSTRAINT TRIGGER reject_pending_receipt AFTER UPDATE ON generation_jobs
+                    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+                    WHEN (OLD.dispatch_receipt_status IS NULL AND NEW.dispatch_receipt_status = 'pending')
+                    EXECUTE FUNCTION reject_pending_receipt();
+            """)
+        worker.run_once()
+        record = self.store.job(job_id)
+        self.assertEqual(record["remote_id"], "qa-remote-async")
+        self.assertTrue(record["remote_pollable"])
+        self.assertFalse(worker.response_path(job_id).is_file())
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("DROP TRIGGER reject_pending_receipt ON generation_jobs")
+        self.assertTrue(self.store.recover_job(job_id, from_cache=False))
+        with patch.dict(os.environ, {"MINIO_PRIVATE_BUCKET": os.environ["JD_QA_PRIVATE_BUCKET"]}):
+            Worker(self.store, worker.registry, worker.data_dir).run_once()
+        self.assertEqual(self.store.job(job_id)["status"], "succeeded")
+        events = [json.loads(line) for line in provider.log.read_text().splitlines()]
+        self.assertEqual([(event["operation"], event["subject"]) for event in events], [
+            ("submit", "async"), ("poll", "qa-remote-async"),
+        ])
+
+    def test_transient_poll_error_retries_original_remote_id_without_cache(self):
+        if not os.environ.get("JD_QA_PRIVATE_BUCKET"):
+            self.skipTest("requires isolated S3Proxy")
+        job_id, worker, provider = self.recording_job("async")
+        worker.run_once()
+        self.expire_lease(job_id)
+
+        def interrupted_poll(remote_id):
+            provider.record("poll", remote_id)
+            raise ProviderError("fixture polling connection dropped", uncertain=True)
+
+        with patch.object(provider, "poll", side_effect=interrupted_poll):
+            worker.run_once()
+        self.assertFalse(worker.response_path(job_id).exists())
+        self.assertEqual(self.store.job(job_id)["status"], "waiting")
+        self.assertFalse(worker.run_once(), "poll retries must respect the waiting delay")
+        self.expire_lease(job_id)
+        with patch.dict(os.environ, {"MINIO_PRIVATE_BUCKET": os.environ["JD_QA_PRIVATE_BUCKET"]}):
+            Worker(self.store, worker.registry, worker.data_dir).run_once()
+        self.assertEqual(self.store.job(job_id)["status"], "succeeded")
+        events = [json.loads(line) for line in provider.log.read_text().splitlines()]
+        self.assertEqual([(event["operation"], event["subject"]) for event in events], [
+            ("submit", "async"), ("poll", "qa-remote-async"), ("poll", "qa-remote-async"),
+        ])
+
+    def test_late_poll_response_is_cached_without_advancing_the_new_workers_job(self):
+        job_id, worker, provider = self.recording_job("async")
+        worker.run_once()
+        self.expire_lease(job_id)
+        poll = provider.poll
+
+        def finish_after_reclaim(remote_id):
+            result = poll(remote_id)
+            self.expire_lease(job_id)
+            self.assertEqual(self.store.claim("replacement")["id"], job_id)
+            return result
+
+        with patch.object(provider, "poll", side_effect=finish_after_reclaim):
+            worker.run_once()
+        current = self.store.job(job_id)
+        self.assertEqual((current["status"], current["claimed_by"]), ("running", "replacement"))
+        self.assertTrue(worker.response_path(job_id).is_file())
+        self.assertEqual(self.store.assets(job_id), [])
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT count(*) FROM events WHERE object_id=%s AND action='responded'", (job_id,))
+            self.assertEqual(cursor.fetchone(), (2,))
+
+    def test_raw_poll_transport_timeout_leaves_the_job_waiting(self):
+        job_id, worker, provider = self.recording_job("async")
+        worker.run_once()
+        self.expire_lease(job_id)
+        with patch.object(provider, "poll", side_effect=httpx.ReadTimeout("synthetic transport timeout")):
+            worker.run_once()
+        waiting = self.store.job(job_id)
+        self.assertEqual((waiting["status"], waiting["remote_id"]), ("waiting", "qa-remote-async"))
+        self.assertFalse(worker.run_once())
+        self.assertEqual(len(provider.log.read_text().splitlines()), 1)
+
+    def test_reference_retry_reuses_object_after_commit_failure(self):
+        private = os.environ.get("JD_QA_PRIVATE_BUCKET")
+        if not private:
+            self.skipTest("requires isolated S3Proxy")
+        with self.store.database() as connection, connection.cursor() as cursor:
+            migrate(cursor)
+            cursor.execute("""
+                CREATE FUNCTION reject_asset_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'fixture rejects asset commit' USING ERRCODE='23514'; END; $$;
+                CREATE CONSTRAINT TRIGGER reject_asset_commit AFTER INSERT ON generation_assets
+                    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION reject_asset_commit();
+            """)
+        puts = []
+        create_s3 = Store.s3
+
+        def record_puts(store, **kwargs):
+            s3 = create_s3(store, **kwargs)
+            s3.meta.events.register("before-call.s3.PutObject", lambda **event: puts.append(event["params"]["url_path"]))
+            return s3
+
+        with patch.dict(os.environ, {"MINIO_PRIVATE_BUCKET": private}), patch.object(Store, "s3", record_puts):
+            client = TestClient(create_app())
+            self.addCleanup(client.close)
+            token = client.get("/api/session").json()["token"]
+            headers = {"X-JD-Session": token}
+            s3 = self.store.s3()
+            def reference_keys(bucket):
+                return {item["Key"] for item in s3.list_objects_v2(
+                    Bucket=bucket, Prefix="generation/references/",
+                ).get("Contents", [])}
+
+            old_keys = reference_keys(private)
+            old_public_keys = reference_keys(os.environ["MINIO_BUCKET"])
+            image = image_bytes()
+            failed = client.post("/api/assets", content=image, headers=headers)
+            self.assertEqual(failed.status_code, 503)
+            written = reference_keys(private) - old_keys
+            self.assertEqual(len(written), 1)
+            with self.store.database() as connection, connection.cursor() as cursor:
+                cursor.execute("SELECT count(*) FROM generation_assets")
+                self.assertEqual(cursor.fetchone(), (0,))
+                cursor.execute("DROP TRIGGER reject_asset_commit ON generation_assets")
+            retry = client.post("/api/assets", content=image, headers=headers)
+            self.assertEqual(retry.status_code, 201)
+            self.assertEqual(reference_keys(private) - old_keys, written)
+            self.assertEqual(reference_keys(os.environ["MINIO_BUCKET"]), old_public_keys)
+            self.assertEqual(client.get(retry.json()["url"]).content, image)
+            self.assertEqual(len(puts), 1)
+
+    def test_worker_reconciles_generated_object_after_asset_commit_failure(self):
+        private = os.environ.get("JD_QA_PRIVATE_BUCKET")
+        if not private:
+            self.skipTest("requires isolated S3Proxy")
+        job_id, worker, provider = self.recording_job("sync")
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("""
+                CREATE FUNCTION reject_generated_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'fixture rejects asset commit' USING ERRCODE='23514'; END; $$;
+                CREATE CONSTRAINT TRIGGER reject_generated_commit AFTER INSERT ON generation_assets
+                    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION reject_generated_commit();
+            """)
+        with patch.dict(os.environ, {"MINIO_PRIVATE_BUCKET": private}):
+            worker.run_once()
+            self.assertEqual(self.store.job(job_id)["status"], "save_failed")
+            self.assertEqual(self.store.assets(job_id), [])
+            with self.store.database() as connection, connection.cursor() as cursor:
+                cursor.execute("DROP TRIGGER reject_generated_commit ON generation_assets")
+            Worker(self.store, worker.registry, worker.data_dir).run_once()
+            assets = self.store.assets(job_id)
+            self.assertEqual(len(assets), 1)
+            self.assertEqual(self.store.read_asset(assets[0]), image_bytes())
+            self.assertTrue(self.store.recover_job(job_id))
+            Worker(self.store, worker.registry, worker.data_dir).run_once()
+            self.assertEqual(self.store.job(job_id)["status"], "succeeded")
+            self.assertEqual(len(provider.log.read_text().splitlines()), 1)
+
+    def test_readiness_distinguishes_fresh_and_stale_workers(self):
+        with self.store.database() as connection, connection.cursor() as cursor:
+            migrate(cursor)
+        self.store.heartbeat("stale-worker")
+        self.store.heartbeat("live-worker")
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("""
+                UPDATE generation_worker_heartbeats SET seen_at=now()-interval '91 seconds'
+                WHERE worker_id='stale-worker'
+            """)
+        with object_storage():
+            client = TestClient(create_app())
+            self.addCleanup(client.close)
+            response = client.get("/api/system/health", headers={"Authorization": "Bearer isolated-ops-token"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json().get("worker_heartbeats"), {"fresh": 1, "stale": 1})
+
+
     def test_web_can_answer_liveness_without_creating_tables(self):
         with TestClient(create_app()) as client:
             self.assertEqual(client.get("/api/health").status_code, 200)
@@ -146,6 +519,8 @@ class RuntimeDatabaseTests(unittest.TestCase):
         job, _ = self.store.create_job({"project_id": "isolated"}, "request-1", "fingerprint")
         self.assertEqual(job["usage"], {})
         self.store.claim("original")
+        dispatch_id = self.store.begin_job_dispatch(job["id"], "original")
+        self.store.record_submission_receipt(job["id"], dispatch_id, "pending", "async-1", {})
         self.store.update_job(job["id"], "waiting", worker_id="original", remote_id="async-1")
         with self.store.database() as connection, connection.cursor() as cursor:
             cursor.execute("UPDATE generation_jobs SET lease_until=now() WHERE id=%s", (job["id"],))

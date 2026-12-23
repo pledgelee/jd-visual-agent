@@ -1992,13 +1992,28 @@ tr:last-child td{border-bottom:0}
 <tbody>
 <tr>
 <td><code>generation_jobs</code></td>
-<td><code>id</code> 为主键，<code>idempotency_key</code> 唯一，<code>(status, created_at)</code> 用于任务查询</td>
-<td><code>project_id</code> 为文本，<code>request</code> 和 <code>usage</code> 为 JSONB。保留请求摘要、上游编号、错误、领取者、租约与创建和更新时间。</td>
+<td><code>id</code> 为主键，<code>idempotency_key</code> 和非空 <code>dispatch_id</code> 唯一，<code>(status, created_at)</code> 用于任务查询</td>
+<td><code>project_id</code> 为文本，<code>request</code> 和 <code>usage</code> 为 JSONB。保留请求摘要、一次性派发编号、上游回执、可轮询标记、错误、领取者、租约与创建和更新时间。</td>
+</tr>
+<tr>
+<td><code>generation_provider_attempts</code></td>
+<td>按尝试编号记录提交与轮询</td>
+<td>在请求前登记。上游回执和审计事件可以在原租约结束后附到该尝试。</td>
 </tr>
 <tr>
 <td><code>generation_assets</code></td>
-<td><code>id</code> 为主键，<code>job_id</code> 可空且引用 <code>generation_jobs.id</code>，<code>object_key</code> 唯一</td>
+<td><code>id</code> 为主键，<code>job_id</code> 可空且引用 <code>generation_jobs.id</code>，<code>(storage_location, object_key)</code> 唯一</td>
 <td>记录 MIME、字节数、JSONB 元数据和创建时间。对象内容保存在 MinIO。</td>
+</tr>
+<tr>
+<td><code>generation_asset_intents</code></td>
+<td>按资产 ID 与存储位置、对象键去重</td>
+<td>在对象写入前保存内容摘要及索引字段，供重传和后台对账。</td>
+</tr>
+<tr>
+<td><code>generation_worker_heartbeats</code></td>
+<td>每个实例独立记录</td>
+<td>健康检查统计最近 90 秒内及过期的心跳。</td>
 </tr>
 <tr>
 <td><code>account_instance</code>、<code>stores</code>、<code>users</code></td>
@@ -2022,7 +2037,7 @@ tr:last-child td{border-bottom:0}
 </tr>
 </tbody>
 </table></div>
-<p>Web 和独立 Worker 入口当前调用 <code>Store.initialize()</code> 建表。历史 <code>project_id</code> 需要按<a href="#migrations">迁移顺序</a>另行绑定到正式项目。</p>
+<p>发布时显式执行迁移，Web 和独立 Worker 校验已应用版本。旧的运行、等待和保存失败记录在升级时解除旧租约。可确认异步的运行或等待任务归入等待，其余归入待核对并保留上游编号和用量。历史 <code>project_id</code> 需要按<a href="#migrations">迁移顺序</a>另行绑定到正式项目。</p>
 
 <h2 id="chapter-11">11. 数据对象与一致性约束</h2>
 <div class="table-wrap" tabindex="0"><table>
@@ -2184,7 +2199,7 @@ tr:last-child td{border-bottom:0}
 </tr>
 <tr>
 <td><code>GET /api/system/health</code></td>
-<td>受运维探测令牌保护。返回数据库、迁移、Worker、队列和对象存储就绪状态。</td>
+<td>受运维探测令牌保护。返回数据库、迁移、Worker、队列和对象存储就绪状态。<code>worker_heartbeats</code> 给出新鲜和过期实例数。</td>
 </tr>
 <tr>
 <td><code>GET /api/models</code></td>
@@ -2204,11 +2219,11 @@ tr:last-child td{border-bottom:0}
 </tr>
 <tr>
 <td><code>POST /api/jobs/{job_id}/recover</code></td>
-<td>有上游响应缓存时安排恢复保存。</td>
+<td>有完整响应缓存时返回 <code>save_existing_response</code>，有已知可轮询编号时可返回 <code>poll_existing_request</code>。沿原任务恢复。</td>
 </tr>
 <tr>
 <td><code>POST /api/assets</code>、<code>GET /api/assets/{asset_id}</code></td>
-<td>上传参考图、读取媒体或使用 <code>download=true</code> 下载。</td>
+<td>上传参考图、读取媒体或使用 <code>download=true</code> 下载。在同一存储级别重传相同字节复用原对象键。</td>
 </tr>
 </tbody>
 </table></div>

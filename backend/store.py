@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+from hashlib import sha256
 import os
 import uuid
 
@@ -40,7 +41,7 @@ class Store:
 
     def runtime_status(self) -> dict:
         result = {"database": "unavailable", "schema": "unknown", "worker": "unknown",
-                  "last_heartbeat_at": None, "queue": None, "recent_job_error": None}
+                  "last_heartbeat_at": None, "worker_heartbeats": None, "queue": None, "recent_job_error": None}
         try:
             with self.database(connect_timeout=2) as connection, connection.cursor() as cursor:
                 cursor.execute("SET LOCAL statement_timeout = '2s'")
@@ -48,10 +49,11 @@ class Store:
                 check_schema(cursor)
                 result["schema"] = "ok"
                 cursor.execute("""
-                    SELECT max(seen_at), COALESCE(max(seen_at) > now()-interval '90 seconds', false)
+                    SELECT max(seen_at), count(*) FILTER (WHERE seen_at > now()-interval '90 seconds'),
+                        count(*) FILTER (WHERE seen_at <= now()-interval '90 seconds')
                     FROM generation_worker_heartbeats
                 """)
-                heartbeat, fresh = cursor.fetchone()
+                heartbeat, fresh, stale = cursor.fetchone()
                 cursor.execute("""
                     SELECT status, count(*) FROM generation_jobs
                     WHERE status IN ('queued', 'running', 'waiting', 'uncertain', 'save_failed') GROUP BY status
@@ -65,6 +67,7 @@ class Store:
                 result.update(
                     worker="ok" if fresh else "stale",
                     last_heartbeat_at=heartbeat.isoformat() if heartbeat else None,
+                    worker_heartbeats={"fresh": fresh, "stale": stale},
                     queue={key: counts.get(key, 0) for key in ("queued", "running", "waiting", "uncertain", "save_failed")},
                     recent_job_error={"job_id": recent[0], "status": recent[1], "at": recent[2].isoformat()} if recent else None,
                 )
@@ -127,25 +130,26 @@ class Store:
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
             # 已发出的同步付费调用发生中断时，绝不自动重新提交。
             cursor.execute("""
-                UPDATE generation_jobs SET status='waiting', updated_at=now(),
-                    claimed_by=NULL, lease_until=NULL
-                WHERE status='running' AND lease_until <= now() AND remote_id IS NOT NULL AND NOT recover_only
-                RETURNING id, event_request_id, status
-            """)
-            for expired in cursor.fetchall():
-                self._append_generation_event(connection, expired, JobPhase.STATUS_CHANGED)
-            cursor.execute("""
-                UPDATE generation_jobs SET status='uncertain', error='执行进程中断，请核对供应商使用记录；已有响应可恢复保存',
+                WITH expired AS (
+                    SELECT id, remote_pollable AND NOT recover_only AS can_poll
+                    FROM generation_jobs WHERE status='running' AND (lease_until IS NULL OR lease_until <= now())
+                    FOR UPDATE SKIP LOCKED
+                )
+                UPDATE generation_jobs AS job
+                SET status=CASE WHEN expired.can_poll THEN 'waiting' ELSE 'uncertain' END,
+                    error=CASE WHEN NOT expired.can_poll THEN '执行进程中断，请核对供应商使用记录；已有响应可恢复保存' END,
                     updated_at=now(), claimed_by=NULL, lease_until=NULL
-                WHERE status='running' AND lease_until <= now() AND (remote_id IS NULL OR recover_only)
-                RETURNING id, event_request_id, status
+                FROM expired WHERE job.id=expired.id
+                  AND pg_try_advisory_xact_lock(18001832, hashtext(job.id))
+                RETURNING job.id, job.event_request_id, job.status
             """)
             for expired in cursor.fetchall():
                 self._append_generation_event(connection, expired, JobPhase.STATUS_CHANGED)
             cursor.execute("""
                 WITH candidate AS (
                     SELECT id FROM generation_jobs
-                    WHERE status='queued' OR (status='waiting' AND (lease_until IS NULL OR lease_until < now()))
+                    WHERE status='queued' OR (status='waiting' AND remote_pollable
+                          AND (lease_until IS NULL OR lease_until <= now()))
                     ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1
                 )
                 UPDATE generation_jobs SET status='running', claimed_by=%s,
@@ -159,8 +163,7 @@ class Store:
 
     def update_job(self, job_id: str, status: str, *, worker_id: str, remote_id: str | None = None,
                    usage: dict | None = None, error: str | None = None,
-                   phase: JobPhase = JobPhase.STATUS_CHANGED, error_code: ErrorCode | None = None,
-                   observations: tuple[JobPhase, ...] = ()) -> bool:
+                   phase: JobPhase = JobPhase.STATUS_CHANGED, error_code: ErrorCode | None = None) -> bool:
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute("""
                 UPDATE generation_jobs SET status=%s, remote_id=COALESCE(%s,remote_id),
@@ -171,8 +174,6 @@ class Store:
             """, (status, remote_id, Json(usage or {}), error, status, job_id, worker_id))
             changed = cursor.fetchone()
             if changed:
-                for observed in observations:
-                    self._append_generation_event(connection, changed, observed)
                 self._append_generation_event(connection, changed, phase, error_code=error_code)
             return changed is not None
 
@@ -188,7 +189,7 @@ class Store:
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute("""
                 UPDATE generation_jobs SET status='cancelled', updated_at=now()
-                WHERE id=%s AND status='queued' AND NOT recover_only
+                WHERE id=%s AND status='queued' AND NOT recover_only AND dispatch_id IS NULL AND remote_id IS NULL
                 RETURNING id, event_request_id, status
             """, (job_id,))
             changed = cursor.fetchone()
@@ -196,14 +197,14 @@ class Store:
                 self._append_generation_event(connection, changed, JobPhase.STATUS_CHANGED)
             return changed is not None
 
-    def recover_job(self, job_id: str) -> bool:
+    def recover_job(self, job_id: str, *, from_cache: bool = True) -> bool:
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute("""
-                UPDATE generation_jobs SET status='queued', recover_only=true, error=NULL,
+                UPDATE generation_jobs SET status='queued', recover_only=%s, error=NULL,
                     claimed_by=NULL, lease_until=NULL, updated_at=now()
-                WHERE id=%s AND status IN ('save_failed','uncertain')
+                WHERE id=%s AND status IN ('save_failed','uncertain') AND (%s OR remote_pollable)
                 RETURNING id, event_request_id, status
-            """, (job_id,))
+            """, (from_cache, job_id, from_cache))
             changed = cursor.fetchone()
             if changed:
                 self._append_generation_event(connection, changed, JobPhase.RECOVERED)
@@ -221,6 +222,94 @@ class Store:
             if row is None:
                 raise LeaseLost("Generation job lease expired")
             self._append_generation_event(connection, row, JobPhase.PREPARED)
+
+    def begin_job_dispatch(self, job_id: str, worker_id: str) -> str:
+        """Consume the sole dispatch permission and renew the lease at the handoff."""
+        dispatch_id = str(uuid.uuid4())
+        with self.database() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT id FROM generation_jobs WHERE id=%s FOR UPDATE", (job_id,))
+            cursor.execute("""
+                UPDATE generation_jobs SET dispatch_id=%s, lease_until=clock_timestamp()+interval '10 minutes'
+                WHERE id=%s AND status='running' AND claimed_by=%s AND lease_until > clock_timestamp()
+                  AND NOT recover_only AND remote_id IS NULL AND dispatch_id IS NULL
+            """, (dispatch_id, job_id, worker_id))
+            if cursor.rowcount != 1:
+                raise LeaseLost("Generation job cannot begin dispatch")
+            cursor.execute("INSERT INTO generation_provider_attempts (id, job_id, kind) VALUES (%s,%s,'submit')",
+                           (dispatch_id, job_id))
+        return dispatch_id
+
+    @contextmanager
+    def dispatch_handoff(self, job_id: str, worker_id: str, dispatch_id: str):
+        # Reclamation takes the same lock. Keep it through the adapter call; leases and
+        # their heartbeats can still be renewed on a separate connection.
+        with self.database() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_xact_lock(18001832, hashtext(%s))", (job_id,))
+            cursor.execute("""
+                SELECT 1 FROM generation_jobs WHERE id=%s AND claimed_by=%s AND dispatch_id=%s
+                  AND status='running' AND lease_until > clock_timestamp()
+            """, (job_id, worker_id, dispatch_id))
+            if not cursor.fetchone():
+                raise LeaseLost("Generation job cannot enter the provider adapter")
+            yield
+
+    def begin_job_poll(self, job_id: str, worker_id: str, remote_id: str) -> str:
+        attempt_id = str(uuid.uuid4())
+        with self.database() as connection, connection.cursor() as cursor:
+            cursor.execute("""
+                INSERT INTO generation_provider_attempts(id, job_id, kind, remote_id)
+                SELECT %s,id,'poll',remote_id FROM generation_jobs
+                WHERE id=%s AND claimed_by=%s AND status='running' AND lease_until > clock_timestamp()
+                  AND remote_pollable AND remote_id=%s
+            """, (attempt_id, job_id, worker_id, remote_id))
+            if cursor.rowcount != 1:
+                raise LeaseLost("Generation job cannot poll the provider")
+        return attempt_id
+
+    def record_submission_receipt(self, job_id: str, dispatch_id: str, status: str,
+                                  remote_id: str | None, usage: dict):
+        """Attach immutable receipt evidence to its attempt, independently of the lease."""
+        with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute("""
+                UPDATE generation_provider_attempts AS attempt
+                SET receipt_status=%s, remote_id=%s, usage=%s
+                FROM generation_jobs AS job
+                WHERE job.id=%s AND job.dispatch_id=%s AND attempt.id=job.dispatch_id
+                  AND attempt.job_id=job.id AND attempt.kind='submit' AND attempt.receipt_status IS NULL
+                RETURNING job.id, job.event_request_id, job.status
+            """, (status, remote_id, Json(usage), job_id, dispatch_id))
+            row = cursor.fetchone()
+            if row:
+                cursor.execute("""
+                    UPDATE generation_jobs SET remote_id=%s, usage=usage || %s,
+                        remote_pollable=(%s='pending' AND %s IS NOT NULL), updated_at=now()
+                    WHERE id=%s AND dispatch_id=%s
+                """, (remote_id, Json(usage), status, remote_id, job_id, dispatch_id))
+                self._append_generation_event(connection, row, JobPhase.SUBMITTED)
+                self._append_generation_event(connection, row, JobPhase.RESPONDED)
+
+        # Record completion of the job's receipt update separately. Rejection here
+        # leaves the original ID, the attempt and its audit evidence available.
+        with self.database() as connection, connection.cursor() as cursor:
+            cursor.execute("""
+                UPDATE generation_jobs AS job SET dispatch_receipt_status=attempt.receipt_status
+                FROM generation_provider_attempts AS attempt
+                WHERE job.id=%s AND job.dispatch_id=%s AND attempt.id=job.dispatch_id
+                  AND attempt.receipt_status IS NOT NULL AND job.dispatch_receipt_status IS NULL
+            """, (job_id, dispatch_id))
+
+    def record_poll_receipt(self, attempt_id: str, status: str, usage: dict):
+        with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute("""
+                UPDATE generation_provider_attempts AS attempt SET receipt_status=%s, usage=%s
+                FROM generation_jobs AS job
+                WHERE attempt.id=%s AND attempt.kind='poll' AND attempt.receipt_status IS NULL
+                  AND job.id=attempt.job_id
+                RETURNING job.id, job.event_request_id, job.status
+            """, (status, Json(usage), attempt_id))
+            row = cursor.fetchone()
+            if row:
+                self._append_generation_event(connection, row, JobPhase.RESPONDED)
 
     @staticmethod
     def _append_generation_event(connection, row, phase, *, error_code=None):
@@ -257,42 +346,112 @@ class Store:
                    job_id: str | None = None, metadata: dict | None = None,
                    storage_location: str = "private", worker_id: str | None = None) -> dict:
         bucket = self.bucket(storage_location)
+        digest = sha256(content).hexdigest()
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
-            if worker_id is not None:
-                cursor.execute("""
-                    SELECT id FROM generation_jobs
-                    WHERE id=%s AND status='running' AND claimed_by=%s AND lease_until > clock_timestamp()
-                    FOR UPDATE
-                """, (job_id, worker_id))
-                if not cursor.fetchone():
-                    raise LeaseLost("Generation job lease expired")
+            self._lock_job_for_asset(cursor, job_id, worker_id)
             cursor.execute("""
-                INSERT INTO generation_assets(id,job_id,object_key,mime,byte_size,metadata,storage_location)
-                VALUES (%s,%s,%s,%s,%s,%s,%s)
+                INSERT INTO generation_asset_intents(id, job_id, storage_location, object_key, mime,
+                                                     byte_size, content_digest, metadata)
+                SELECT %s,%s,%s,%s,%s,%s,%s,%s WHERE NOT EXISTS (SELECT 1 FROM generation_assets WHERE id=%s)
                 ON CONFLICT (id) DO NOTHING
-                RETURNING *
-            """, (asset_id, job_id, object_key, mime, len(content), Json(metadata or {}), storage_location))
-            asset = cursor.fetchone()
-            if asset is None:
-                cursor.execute("SELECT * FROM generation_assets WHERE id=%s", (asset_id,))
-                existing = cursor.fetchone()
+            """, (asset_id, job_id, storage_location, object_key, mime, len(content), digest, Json(metadata or {}), asset_id))
+
+        with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            self._lock_job_for_asset(cursor, job_id, worker_id)
+            cursor.execute("SELECT * FROM generation_asset_intents WHERE id=%s FOR UPDATE", (asset_id,))
+            intent = cursor.fetchone()
+            if intent and (intent["storage_location"], intent["object_key"], intent["job_id"],
+                           intent["content_digest"], intent["mime"]) != (storage_location, object_key, job_id, digest, mime):
+                raise ValueError("Asset ID belongs to another storage location, key, job or content")
+            cursor.execute("SELECT * FROM generation_assets WHERE id=%s", (asset_id,))
+            existing = cursor.fetchone()
+            if existing:
                 if (existing["storage_location"], existing["object_key"], existing["job_id"]) != (storage_location, object_key, job_id):
                     raise ValueError("Asset ID belongs to another storage location, key or job")
+                cursor.execute("DELETE FROM generation_asset_intents WHERE id=%s", (asset_id,))
                 return dict(existing)
-            try:
-                self.s3().put_object(Bucket=bucket, Key=object_key, Body=content, ContentType=mime)
-            except (BotoCoreError, ClientError, KeyError, ValueError):
-                raise StorageUnavailable("素材写入失败，请检查目标存储后重试") from None
-            return dict(asset)
+            # Insert first to check uniqueness before writing bytes. The earlier intent
+            # survives a PUT or database commit whose outcome is unknown.
+            asset = self._index_asset(cursor, intent)
+            if not self._asset_intent_written(intent):
+                try:
+                    self.s3().put_object(Bucket=bucket, Key=object_key, Body=content, ContentType=mime, IfNoneMatch="*")
+                except ClientError as error:
+                    if error.response.get("ResponseMetadata", {}).get("HTTPStatusCode") != 412 or not self._asset_intent_written(intent):
+                        raise StorageUnavailable("素材写入失败，请检查目标存储后重试") from None
+                except (BotoCoreError, KeyError, ValueError):
+                    raise StorageUnavailable("素材写入失败，请检查目标存储后重试") from None
+            return asset
 
-    def read_asset(self, asset: dict) -> bytes:
-        try:
-            response = self.s3().get_object(Bucket=self.bucket(asset["storage_location"]), Key=asset["object_key"])
+    def reconcile_asset_intent(self):
+        """Index one completed PUT whose asset transaction did not commit."""
+        with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute("""
+                SELECT * FROM generation_asset_intents WHERE check_after <= now()
+                ORDER BY check_after, id LIMIT 1 FOR UPDATE SKIP LOCKED
+            """)
+            intent = cursor.fetchone()
+            if not intent:
+                return
             try:
-                return response["Body"].read()
+                written = self._asset_intent_written(intent)
+            except StorageUnavailable:
+                written = False
+            if written:
+                cursor.execute("SELECT id FROM generation_assets WHERE id=%s AND storage_location=%s AND object_key=%s",
+                               (intent["id"], intent["storage_location"], intent["object_key"]))
+                if cursor.fetchone():
+                    cursor.execute("DELETE FROM generation_asset_intents WHERE id=%s", (intent["id"],))
+                else:
+                    self._index_asset(cursor, intent)
+            else:
+                cursor.execute("UPDATE generation_asset_intents SET check_after=now()+interval '5 minutes' WHERE id=%s",
+                               (intent["id"],))
+
+    def _asset_intent_written(self, intent: dict) -> bool:
+        content = self.read_asset(intent, probe=True, max_bytes=intent["byte_size"] + 1, missing_ok=True)
+        if content is None:
+            return False
+        if len(content) != intent["byte_size"] or sha256(content).hexdigest() != intent["content_digest"]:
+            raise StorageUnavailable("已存在素材的摘要不一致，请核对原存储对象")
+        return True
+
+    @staticmethod
+    def _index_asset(cursor, intent) -> dict:
+        cursor.execute("""
+            INSERT INTO generation_assets(id,job_id,object_key,mime,byte_size,metadata,storage_location)
+            VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING *
+        """, (intent["id"], intent["job_id"], intent["object_key"], intent["mime"], intent["byte_size"],
+              Json(intent["metadata"]), intent["storage_location"]))
+        asset = dict(cursor.fetchone())
+        cursor.execute("DELETE FROM generation_asset_intents WHERE id=%s", (intent["id"],))
+        return asset
+
+    @staticmethod
+    def _lock_job_for_asset(cursor, job_id: str | None, worker_id: str | None):
+        if worker_id is None:
+            return
+        cursor.execute("""
+            SELECT id FROM generation_jobs
+            WHERE id=%s AND status='running' AND claimed_by=%s AND lease_until > clock_timestamp()
+            FOR NO KEY UPDATE
+        """, (job_id, worker_id))
+        if not cursor.fetchone():
+            raise LeaseLost("Generation job lease expired")
+
+    def read_asset(self, asset: dict, *, probe: bool = False, max_bytes: int | None = None,
+                   missing_ok: bool = False) -> bytes | None:
+        try:
+            response = self.s3(probe=probe).get_object(Bucket=self.bucket(asset["storage_location"]), Key=asset["object_key"])
+            try:
+                return response["Body"].read(max_bytes)
             finally:
                 response["Body"].close()
-        except (BotoCoreError, ClientError, KeyError, ValueError):
+        except ClientError as error:
+            if missing_ok and error.response.get("Error", {}).get("Code") in ("NoSuchKey", "NotFound", "404"):
+                return None
+            raise StorageUnavailable("素材读取失败，请检查原存储") from None
+        except (BotoCoreError, KeyError, ValueError):
             raise StorageUnavailable("素材读取失败，请检查原存储") from None
 
     @staticmethod
