@@ -142,11 +142,15 @@ function renderDetails(list, details) {
 
 function renderAuthorization(scope) {
   const formal = requiresAuthorization();
-  const canGrant = allows(selection?.project, 'approval.budget');
-  const canList = allows(selection?.project, 'authorization.read') || canGrant;
+  const project = selection?.project;
+  const canGrant = allows(project, 'approval.budget');
+  const canList = allows(project, 'authorization.read');
   const grant = selectedGrant();
-  elements.authorizationSection.hidden = !formal || !currentModel() || !selection;
-  elements.authorizationSelection.hidden = !canList;
+  elements.authorizationSection.hidden = !formal || !currentModel() || !project;
+  elements.authorizationSelection.hidden = !canList || Boolean(selection?.authorizationError);
+  elements.authorizationManageHint.hidden = !canList || canGrant;
+  elements.authorizationManageHint.textContent = elements.authorizationManageHint.hidden ? '' :
+    '创建或撤回授权时，' + denial(project, 'approval.budget', '当前账号无权执行此操作。');
   elements.grantDetails.hidden = !canGrant;
   elements.createAuthorization.disabled = !canGrant || !currentModel() || granting || uploading ||
     submitting || (scope.operation === 'edit' && !scope.reference_asset_id);
@@ -165,7 +169,7 @@ function renderAuthorization(scope) {
   ]);
   if (!formal || !selection) return '';
   let message;
-  if (!canList) message = denial(selection.project, 'approval.budget', '当前账号无法读取负责人授权。');
+  if (!canList) message = denial(project, 'authorization.read', '当前账号无法读取负责人授权。');
   else if (selection.authorizationError) message = selection.authorizationError;
   else if (!selection.authorizationsReady) message = '正在加载项目授权。';
   else if (!selection.authorizations.length) message = '此项目尚无服务调用授权。';
@@ -258,7 +262,7 @@ function renderGrantOptions(context, preferred) {
 }
 
 async function loadAuthorizations(context = selection, preferred) {
-  if (!context || !(allows(context.project, 'authorization.read') || allows(context.project, 'approval.budget'))) return;
+  if (!allows(context?.project, 'authorization.read')) return;
   const request = api(projectPath(context) + '/authorizations');
   context.authorizationRequest = request;
   try {

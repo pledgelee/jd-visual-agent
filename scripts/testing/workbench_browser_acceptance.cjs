@@ -1,11 +1,11 @@
-const assert = require("node:assert/strict");
+﻿const assert = require("node:assert/strict");
 const { randomUUID } = require("node:crypto");
 const { execFileSync } = require("node:child_process");
 const { createRequire } = require("node:module");
 const { join, resolve } = require("node:path");
 
 const frontendRequire = createRequire(resolve(__dirname, "../../frontend/package.json"));
-const { chromium } = frontendRequire("playwright-core");
+const { chromium, errors } = frontendRequire("playwright-core");
 const [, , origin, executablePath, reference, python, evidence] = process.argv;
 const ownerPassword = "Workbench-Fixture-Owner-1";
 const operatorPassword = "Workbench-Fixture-Operator-1";
@@ -80,25 +80,23 @@ async function grant(page, project, maxCalls, maxImages) {
   const sent = response.request().postDataJSON();
   assert.deepEqual([sent.max_calls, sent.max_images], [maxCalls, maxImages]);
   assert(Date.parse(sent.expires_at) > Date.now());
-  return authorization;
+  return { authorization, sent };
 }
 
 async function assertBlocked(page, reason) {
   const submit = button(page, "提交生成任务");
   await page.locator("#submitHint").filter({ hasText: reason }).waitFor();
   assert(await submit.isDisabled());
-  let submitted = false;
-  const record = request => {
-    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/jobs") submitted = true;
-  };
-  page.on("request", record);
-  try {
-    await field(page, "画面要求").press("Enter");
-    await submit.dispatchEvent("click");
-    assert.equal(submitted, false);
-  } finally {
-    page.off("request", record);
-  }
+  const posted = page.waitForRequest(
+    request => request.method() === "POST" && new URL(request.url()).pathname === "/api/jobs",
+    { timeout: 500 },
+  ).catch(error => {
+    if (!(error instanceof errors.TimeoutError)) throw error;
+    return null;
+  });
+  await field(page, "画面要求").press("Enter");
+  await page.locator("#generationForm").dispatchEvent("submit");
+  assert.equal(await posted, null, "blocked settings must not send a job request");
 }
 
 async function completed(page, id) {
@@ -155,6 +153,7 @@ async function scenario(browser) {
   assert.deepEqual(await readProjectOptions(owner), ["请选择项目"]);
   const joined = await createProject(owner, "已加入项目");
   const other = await createProject(owner, "负责人专用项目");
+  const { authorization: otherGrant, sent: otherApproval } = await grant(owner, other, 1, 1);
   assert.deepEqual((await readProjectOptions(owner)).sort(), ["已加入项目", "负责人专用项目", "请选择项目"].sort());
   await openWorkbench(operator);
   await operator.getByText("当前账号尚未加入可访问项目。").waitFor();
@@ -164,9 +163,27 @@ async function scenario(browser) {
   await openWorkbench(operator);
   assert.deepEqual(await readProjectOptions(operator), ["请选择项目", "已加入项目"]);
   await field(operator, "选择项目").selectOption(joined);
-  const emptyAuthorizations = await direct(operator, "GET", `/api/projects/${joined}/authorizations`, 200);
-  assert.deepEqual(emptyAuthorizations.allowed_actions, ["authorization.read"]);
-  assert.deepEqual(emptyAuthorizations.authorizations, []);
+  const { projects: [operatorProject] } = await direct(operator, "GET", "/api/projects", 200);
+  assert.equal(operatorProject.id, joined);
+  assert(operatorProject.allowed_actions.includes("authorization.read"));
+  assert(!operatorProject.allowed_actions.includes("approval.budget"));
+  assert.equal(operatorProject.denial_reasons["approval.budget"], "owner_required");
+  await operator.locator("#authorizationManageHint").filter({ hasText: "仅店铺负责人可执行此操作" }).waitFor();
+  assert(await field(operator, "选择授权").isVisible());
+  assert.equal(await button(operator, "创建授权").count(), 0);
+  const path = `/api/projects/${joined}/authorizations`;
+  const formalPayload = {
+    project_id: joined, provider_id: "qa-authorized", model: "qa-authorized-model", modality: "image",
+    operation: "generate", size: "1024x1024", quality: "medium", count: 2, reference_asset_id: null,
+    prompt: "负责人退出后运营使用合成授权",
+  };
+  await field(operator, "画面要求").fill(formalPayload.prompt);
+  await assertBlocked(operator, "尚无服务调用授权");
+  assert.deepEqual(await direct(operator, "GET", path, 200), {
+    authorizations: [], allowed_actions: ["authorization.read"],
+  });
+  await direct(operator, "POST", "/api/jobs", 403, { ...formalPayload, idempotency_key: randomUUID() });
+  await capture(operator, "no-authorization");
 
   await field(operator, "服务商").selectOption("qa-simulated");
   await field(operator, "生成方式").selectOption("edit");
@@ -202,81 +219,120 @@ async function scenario(browser) {
   assert.equal(first.request.authorization_id, undefined);
   const retry = await mutation(operator, "/api/jobs", () => button(operator, "提交生成任务").click(), 202);
   const repeated = await retry.json();
-  assert.equal(retry.request().postDataJSON().idempotency_key, first.request.idempotency_key);
+  assert.deepEqual(retry.request().postDataJSON(), first.request);
   assert.equal(repeated.created, false);
   assert.equal(repeated.job.id, first.body.job.id);
   await operator.locator("#notice").filter({ hasText: "已返回原任务" }).waitFor();
   const operatorDownload = await completed(operator, repeated.job.id);
   assert.equal(operator.viewportSize().width, 375);
-  console.log("Edge operator: joined project only, reason shown, scoped upload and edit, cross-project 403, retry returned the same job.");
+  assert.equal((await operator.request.get(referenceUrl.href)).status(), 200, "joined operator can read the uploaded reference");
+  await direct(operator, "GET", "/api/jobs/" + repeated.job.id, 200);
+  await checkDownload(operator, operatorDownload);
+  await operator.locator("#referenceImage").evaluate(image => image.decode());
+  await capture(operator, "operator-edit-and-replay");
+  console.log("Edge operator: scoped upload and edit, cross-project 403, protected reference and download, retry returned the same job.");
 
   await field(owner, "选择项目").selectOption(joined);
-  await field(owner, "画面要求").fill("负责人授权的合成生成");
-  await assertBlocked(owner, "尚无服务调用授权");
-  await direct(owner, "POST", "/api/jobs", 403, {
-    project_id: joined, provider_id: "qa-authorized", model: "qa-authorized-model", prompt: "无授权",
-    idempotency_key: randomUUID(),
-  });
-  await capture(owner, "no-authorization");
-  const approved = await grant(owner, joined, 3, 4);
-  const path = `/api/projects/${joined}/authorizations`;
+  await field(owner, "质量").selectOption(formalPayload.quality);
+  await field(owner, "张数").selectOption(String(formalPayload.count));
+  const { authorization: approved, sent: approvalRequest } = await grant(owner, joined, 3, 4);
   const listing = await direct(owner, "GET", path, 200);
   assert.deepEqual(listing.allowed_actions, ["authorization.read", "approval.budget"]);
-  assert.equal(listing.authorizations[0].id, approved.id);
-  const operatorListing = await direct(operator, "GET", path, 200);
-  assert.deepEqual(operatorListing.allowed_actions, ["authorization.read"]);
-  assert.deepEqual(operatorListing.authorizations.map(grant => grant.id), [approved.id]);
-  await direct(operator, "POST", `${path}/${approved.id}/revoke`, 403);
-  const summary = owner.locator("#authorizationSummary");
-  await summary.getByText(approved.id, { exact: true }).waitFor();
-  for (const label of ["模型", "尺寸", "质量", "调用上限", "图片上限", "到期时间"]) {
-    await summary.getByText(label, { exact: true }).waitFor();
-  }
-  await field(owner, "尺寸").selectOption("1536x1024");
-  await assertBlocked(owner, "超出所选授权");
-  await field(owner, "尺寸").selectOption("1024x1024");
+  assert.deepEqual(listing.authorizations.map(grant => grant.id), [approved.id]);
+  await direct(operator, "POST", path, 403, approvalRequest);
+  await direct(operator, "POST", path + "/" + approved.id + "/revoke", 403);
 
   await field(owner, "生成方式").selectOption("edit");
   await mutation(owner, "/api/assets", () => field(owner, "参考图").setInputFiles(reference));
   await owner.locator("#referencePreview").waitFor();
   await field(owner, "选择项目").selectOption(other);
   await owner.locator("#referencePreview").waitFor({ state: "hidden" });
+  const ownerGrants = field(owner, "选择授权");
+  await ownerGrants.locator(`option[value="${otherGrant.id}"]`).waitFor({ state: "attached" });
+  assert.equal(await ownerGrants.locator(`option[value="${approved.id}"]`).count(), 0);
   await field(owner, "选择项目").selectOption(joined);
-  await field(owner, "选择授权").locator(`option[value="${approved.id}"]`).waitFor({ state: "attached" });
-  assert.equal(await field(owner, "选择授权").inputValue(), "");
+  await ownerGrants.locator(`option[value="${approved.id}"]`).waitFor({ state: "attached" });
+  assert.equal(await ownerGrants.inputValue(), "");
   assert.equal(await field(owner, "参考图").inputValue(), "");
   await field(owner, "生成方式").selectOption("generate");
-  await field(owner, "选择授权").selectOption(approved.id);
-  await capture(owner, "approved-scope");
-  const submitted = await mutation(owner, "/api/jobs", () => button(owner, "提交生成任务").click(), 202);
-  assert.equal(submitted.request().postDataJSON().authorization_id, approved.id);
-  assert.equal(submitted.request().postDataJSON().project_id, joined);
-  const ownerJob = (await submitted.json()).job;
-  const ownerDownload = await completed(owner, ownerJob.id);
-  await checkDownload(owner, ownerDownload);
-
-  await owner.reload();
-  await field(owner, "选择项目").locator(`option[value="${joined}"]`).waitFor({ state: "attached" });
-  await field(owner, "选择项目").selectOption(joined);
-  await field(owner, "选择授权").selectOption(approved.id);
-  await field(owner, "画面要求").fill("撤回后尝试提交");
-  await direct(owner, "POST", path + "/" + approved.id + "/revoke", 200);
-  await assertBlocked(owner, "已撤回");
-  await capture(owner, "revoked-authorization");
-  const expiring = await grant(owner, joined, 2, 2);
-  execFileSync(python, ["-B", "-m", "scripts.testing.workbench_browser_acceptance", "--expire-grant", expiring.id]);
-  await assertBlocked(owner, "已到期");
-  await capture(owner, "expired-authorization");
+  const { authorization: revoked } = await grant(owner, joined, 2, 2);
+  const { authorization: expired } = await grant(owner, joined, 2, 2);
+  assert.equal((await direct(owner, "POST", path + "/" + revoked.id + "/revoke", 200)).status, "revoked");
+  execFileSync(python, ["-B", "-m", "scripts.testing.workbench_browser_acceptance", "--expire-grant", expired.id]);
   assert.deepEqual(await owner.evaluate(() => Object.keys(localStorage)), []);
+
+  await owner.goto(origin + "/app");
+  await mutation(owner, "/api/auth/logout", () => button(owner, "退出").click(), 200);
+  await owner.getByRole("heading", { name: "登录店铺" }).waitFor();
+  assert.equal((await owner.request.get(origin + "/api/auth/session")).status(), 401);
+
+  await openWorkbench(operator);
+  await field(operator, "选择项目").selectOption(joined);
+  const grants = field(operator, "选择授权");
+  const operatorListing = await direct(operator, "GET", path, 200);
+  assert.deepEqual(operatorListing.allowed_actions, ["authorization.read"]);
+  assert.deepEqual(Object.fromEntries(operatorListing.authorizations.map(grant => [grant.id, grant.status])), {
+    [approved.id]: "approved", [revoked.id]: "revoked", [expired.id]: "expired",
+  });
+  assert(operatorListing.authorizations.every(grant => grant.project_id === joined));
+  await direct(operator, "GET", `/api/projects/${other}/authorizations`, 403);
+  await direct(operator, "POST", "/api/jobs", 403, {
+    ...formalPayload, quality: otherApproval.quality, count: otherApproval.scope.count,
+    authorization_id: otherGrant.id, idempotency_key: randomUUID(),
+  });
+  await grants.locator(`option[value="${approved.id}"]`).waitFor({ state: "attached" });
+  assert.equal(await grants.locator(`option[value="${otherGrant.id}"]`).count(), 0);
+  assert.equal(await grants.inputValue(), "");
+  await field(operator, "画面要求").fill(formalPayload.prompt);
+  await field(operator, "质量").selectOption(formalPayload.quality);
+  await field(operator, "张数").selectOption(String(formalPayload.count));
+  await assertBlocked(operator, "请选择一份有效的负责人授权");
+
+  for (const [grant, reason, screenshot] of [
+    [revoked, "已撤回", "revoked-authorization"],
+    [expired, "已到期", "expired-authorization"],
+  ]) {
+    await grants.selectOption(grant.id);
+    await assertBlocked(operator, reason);
+    await direct(operator, "POST", "/api/jobs", 403, {
+      ...formalPayload, authorization_id: grant.id, idempotency_key: randomUUID(),
+    });
+    await capture(operator, screenshot);
+  }
+  await grants.selectOption(approved.id);
+  const summary = operator.locator("#authorizationSummary");
+  await summary.getByText(approved.id, { exact: true }).waitFor();
+  for (const label of ["模型", "尺寸", "质量", "调用上限", "图片上限", "到期时间"]) {
+    await summary.getByText(label, { exact: true }).waitFor();
+  }
+  const disallowedSize = "1536x1024";
+  await field(operator, "尺寸").selectOption(disallowedSize);
+  await assertBlocked(operator, "超出所选授权");
+  await direct(operator, "POST", "/api/jobs", 403, {
+    ...formalPayload, size: disallowedSize, authorization_id: approved.id, idempotency_key: randomUUID(),
+  });
+  await field(operator, "尺寸").selectOption(formalPayload.size);
+  await capture(operator, "approved-scope");
+  const submitJob = () => mutation(operator, "/api/jobs", () => button(operator, "提交生成任务").click(), 202);
+  const submitted = await submitJob();
+  const { idempotency_key, ...sent } = submitted.request().postDataJSON();
+  assert.match(idempotency_key, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
+  assert.deepEqual(sent, { ...formalPayload, authorization_id: approved.id });
+  const submittedJob = await submitted.json();
+  assert.equal(submittedJob.created, true);
+  const formalDownload = await completed(operator, submittedJob.job.id);
+  await checkDownload(operator, formalDownload);
+  const replay = await submitJob();
+  assert.deepEqual(replay.request().postDataJSON(), { ...sent, idempotency_key });
+  const replayBody = await replay.json();
+  assert.equal(replayBody.created, false);
+  assert.equal(replayBody.job.id, submittedJob.job.id);
+  await operator.locator("#notice").filter({ hasText: "已返回原任务" }).waitFor();
+  await capture(operator, "operator-formal-job");
+
   assert.deepEqual(await operator.evaluate(() => Object.keys(localStorage)), []);
   assert.deepEqual(pageErrors, []);
-  console.log("Edge owner: created and switched projects, durable grant and scope, no unauthorised or mismatched submit, authorized dispatch, revoked and expired grants blocked.");
-  assert.equal((await operator.request.get(referenceUrl.href)).status(), 200, "joined operator can read the uploaded reference");
-  await direct(operator, "GET", "/api/jobs/" + repeated.job.id, 200);
-  await checkDownload(operator, operatorDownload);
-  await operator.locator("#referenceImage").evaluate(image => image.decode());
-  await capture(operator, "operator-edit-and-replay");
-  console.log("Edge operator: protected reference preview, job details and private output download succeeded.");
+  console.log("Edge operator: project grants only, owner-only create and revoke, invalid grants blocked, exact formal request and replay after owner logout.");
 }
 
 (async () => {

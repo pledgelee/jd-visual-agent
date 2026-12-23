@@ -20,6 +20,7 @@
 ## 代码与辅助资料
 
 - [frontend/](frontend/) 存放现有静态生图工作台，[backend/](backend/) 存放 FastAPI、任务 Worker 和供应商适配器。
+- 在服务端模式下，运营可在已加入的项目中选择有效的负责人授权并提交范围内的生成任务，负责人退出后授权仍按原范围和有效期生效。创建和撤回授权由负责人操作。 [Edge 浏览器验收](scripts/testing/README.md#t03-workbench-acceptance)
 - 开发时按 [GitHub Issues](https://github.com/pledgelee/jd-visual-agent/issues) 和[工单依赖索引](docs/engineering/issues.md)推进，术语见 [GLOSSARY.md](GLOSSARY.md)。
 - 可直接打开[七步原型](docs/京东新品视觉智能体-V1产品原型.html)、[离线阅读版](docs/京东新品视觉智能体-V1开发功能文档.html)和[思维导图](docs/京东新品视觉智能体-V1开发功能思维导图.html)。操作见[演示说明](docs/engineering/prototype-guide.md)。
 - 环境和验收资料见[模型接入](docs/engineering/model-integration.md)、[中间件访问](docs/engineering/middleware.md)和[首测记录空表](docs/engineering/first-trial.md)。
