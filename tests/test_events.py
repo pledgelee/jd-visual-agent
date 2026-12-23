@@ -1,7 +1,7 @@
-"""Set JD_EVENTS_TEST_PG_PORT for a disposable PostgreSQL cluster on 127.0.0.1.
+"""Run the database cases through scripts/testing/local_services.py.
 
-Initialize the cluster with the jd_events_test user and the synthetic password
-in database(). Each test creates and drops its own schema.
+The fixture supplies JD_QA_ROOT and loopback PostgreSQL settings. Each test
+creates and drops its own schema.
 """
 
 from contextlib import closing, contextmanager
@@ -65,7 +65,7 @@ class EventApiTests(unittest.TestCase):
         self.assertNotIn("fake-password", unavailable.text)
 
 
-@unittest.skipUnless(os.environ.get("JD_EVENTS_TEST_PG_PORT"), "requires a disposable loopback PostgreSQL cluster")
+@unittest.skipUnless(os.environ.get("JD_QA_ROOT"), "requires the isolated local_services.py fixture")
 class EventDatabaseTests(unittest.TestCase):
     def setUp(self):
         self.store_id = uuid4()
@@ -81,10 +81,14 @@ class EventDatabaseTests(unittest.TestCase):
 
     @contextmanager
     def database(self, scoped=True):
+        if not os.environ.get("JD_QA_ROOT") or os.environ.get("PGHOST") != "127.0.0.1":
+            raise RuntimeError("event database tests require the isolated loopback PostgreSQL fixture")
+        if not all(os.environ.get(name) for name in ("PGPORT", "PGUSER", "PGPASSWORD", "PGDATABASE")):
+            raise RuntimeError("isolated PostgreSQL connection settings are incomplete")
         options = f"-c search_path={self.schema}" if scoped else ""
         with closing(psycopg2.connect(
-            host="127.0.0.1", hostaddr="127.0.0.1", port=int(os.environ["JD_EVENTS_TEST_PG_PORT"]),
-            user="jd_events_test", password="isolated-test-only", dbname="postgres",
+            host="127.0.0.1", hostaddr="127.0.0.1", port=int(os.environ["PGPORT"]),
+            user=os.environ["PGUSER"], password=os.environ["PGPASSWORD"], dbname=os.environ["PGDATABASE"],
             connect_timeout=3, sslmode="disable", gssencmode="disable", options=options,
         )) as connection, connection:
             yield connection
