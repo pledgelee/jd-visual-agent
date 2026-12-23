@@ -11,13 +11,13 @@
 | 方法及路径 | 已实现行为 |
 |---|---|
 | `GET /api/health`、`GET /api/session` | 探测生成服务及取得本机工作台令牌。离线原型可访问健康探测。 |
-| `GET /api/system/health` | 受运维探测令牌保护。返回数据库、迁移、Worker、队列和对象存储就绪状态。 |
+| `GET /api/system/health` | 受运维探测令牌保护。返回数据库、迁移、Worker、队列和对象存储就绪状态。`worker_heartbeats` 给出新鲜和过期实例数。 |
 | `GET /api/models` | 获取服务商及模型能力目录，可传 `refresh=true` 刷新。 |
 | `GET /api/jobs`、`GET /api/jobs/{job_id}` | 查询最近任务或单个任务及关联产物。 |
 | `POST /api/jobs` | 提交生成或编辑。同幂等键同参数返回已有任务，异参返回 409。编辑需先上传或选择参考图。 |
 | `POST /api/jobs/{job_id}/cancel` | 取消尚未领取的任务。 |
-| `POST /api/jobs/{job_id}/recover` | 有上游响应缓存时安排恢复保存。 |
-| `POST /api/assets`、`GET /api/assets/{asset_id}` | 上传参考图、读取媒体或使用 `download=true` 下载。 |
+| `POST /api/jobs/{job_id}/recover` | 有完整响应缓存时返回 `save_existing_response`，有已知可轮询编号时可返回 `poll_existing_request`。沿原任务恢复。 |
+| `POST /api/assets`、`GET /api/assets/{asset_id}` | 上传参考图、读取媒体或使用 `download=true` 下载。在同一存储级别重传相同字节复用原对象键。 |
 
 开发环境运行后可从 `/docs` 查看当前服务的 OpenAPI 页面。对接正式权限的实施顺序见[进度文档](PROGRESS.md#sequence)。
 

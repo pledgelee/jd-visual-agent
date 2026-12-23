@@ -180,6 +180,13 @@ def create_app() -> FastAPI:
     def public_asset(asset: dict) -> dict:
         return {"id": asset["id"], "mime": asset["mime"], "byte_size": asset["byte_size"], "metadata": asset["metadata"], "url": "/api/assets/" + asset["id"]}
 
+    def has_cached_response(job_id: str) -> bool:
+        try:
+            cache_id = str(uuid.UUID(job_id))
+        except ValueError:
+            return False
+        return response_path(data_dir, cache_id).is_file()
+
     def public_job(job: dict) -> dict:
         return {
             "id": job["id"], "project_id": job["project_id"], "status": job["status"],
@@ -187,7 +194,9 @@ def create_app() -> FastAPI:
             "remote_id": job["remote_id"], "usage": job["usage"], "error": job["error"],
             "created_at": job["created_at"], "updated_at": job["updated_at"],
             "assets": [public_asset(asset) for asset in store.assets(job["id"])],
-            "can_recover": job["status"] in ("save_failed", "uncertain") and response_path(data_dir, job["id"]).is_file(),
+            "can_recover": job["status"] in ("save_failed", "uncertain") and (
+                job.get("remote_pollable") or has_cached_response(job["id"])
+            ),
         }
 
     @app.get("/api/health")
@@ -276,11 +285,10 @@ def create_app() -> FastAPI:
 
     @app.post("/api/jobs/{job_id}/recover", dependencies=[Depends(require_schema)])
     def recover(job_id: uuid.UUID):
-        if not response_path(data_dir, str(job_id)).is_file():
-            raise HTTPException(409, "当前任务未保存上游响应，请先核对供应商使用记录")
-        if not store.recover_job(str(job_id)):
-            raise HTTPException(409, "该任务当前无需恢复")
-        return {"status": "queued", "action": "save_existing_response"}
+        from_cache = has_cached_response(str(job_id))
+        if not store.recover_job(str(job_id), from_cache=from_cache):
+            raise HTTPException(409, "该任务当前无法恢复，请先核对原任务及供应商使用记录")
+        return {"status": "queued", "action": "save_existing_response" if from_cache else "poll_existing_request"}
 
     @app.post("/api/assets", status_code=201, dependencies=[Depends(require_schema)])
     async def upload_asset(request: Request):
@@ -293,11 +301,13 @@ def create_app() -> FastAPI:
             mime, metadata = inspect_image(bytes(data))
         except ValueError as error:
             raise HTTPException(400, str(error)) from error
-        asset_id = str(uuid.uuid4())
+        storage_location = generation_storage()
+        digest = hashlib.sha256(data).hexdigest()
+        asset_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"jd-visual:reference:{storage_location}:{digest}"))
         extension = MEDIA_EXTENSIONS[mime]
         asset = await run_in_threadpool(
             store.save_asset, asset_id, f"generation/references/{asset_id}.{extension}", mime, bytes(data),
-            metadata=metadata, storage_location=generation_storage(),
+            metadata=metadata, storage_location=storage_location,
         )
         return public_asset(asset)
 

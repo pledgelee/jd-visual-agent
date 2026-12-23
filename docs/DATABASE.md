@@ -8,14 +8,17 @@
 
 | 表 | 主键与约束 | 主要字段与用途 |
 |---|---|---|
-| `generation_jobs` | `id` 为主键，`idempotency_key` 唯一，`(status, created_at)` 用于任务查询 | `project_id` 为文本，`request` 和 `usage` 为 JSONB。保留请求摘要、上游编号、错误、领取者、租约与创建和更新时间。 |
-| `generation_assets` | `id` 为主键，`job_id` 可空且引用 `generation_jobs.id`，`object_key` 唯一 | 记录 MIME、字节数、JSONB 元数据和创建时间。对象内容保存在 MinIO。 |
+| `generation_jobs` | `id` 为主键，`idempotency_key` 和非空 `dispatch_id` 唯一，`(status, created_at)` 用于任务查询 | `project_id` 为文本，`request` 和 `usage` 为 JSONB。保留请求摘要、一次性派发编号、上游回执、可轮询标记、错误、领取者、租约与创建和更新时间。 |
+| `generation_provider_attempts` | 按尝试编号记录提交与轮询 | 在请求前登记。上游回执和审计事件可以在原租约结束后附到该尝试。 |
+| `generation_assets` | `id` 为主键，`job_id` 可空且引用 `generation_jobs.id`，`(storage_location, object_key)` 唯一 | 记录 MIME、字节数、JSONB 元数据和创建时间。对象内容保存在 MinIO。 |
+| `generation_asset_intents` | 按资产 ID 与存储位置、对象键去重 | 在对象写入前保存内容摘要及索引字段，供重传和后台对账。 |
+| `generation_worker_heartbeats` | 每个实例独立记录 | 健康检查统计最近 90 秒内及过期的心跳。 |
 | `account_instance`、`stores`、`users` | 单店初始化锁、负责人唯一约束和延迟外键、店内登录名唯一 | 初始化前已分配审计范围。账号写请求在同一事务中核验会话、提交业务变更并追加审计。 |
 | `sessions`、`invitations`、`password_reset_tokens`、`login_attempts` | 会话与一次性码只保存摘要 | 记录有效期、使用及撤销时间。登录失败计数按规范化登录名摘要共享。 |
 | `account_assignments`、`owner_transfer_requests` | 未完成指派需要活跃成员，每店仅一条待确认移交 | T-25 接入时在业务事务内同步登记与关闭指派。负责人移交同时交换角色、转交未完成指派并撤销双方会话。 |
 | `owner_recoveries` | 以请求编号关联审计 | 记录受控主机恢复操作的运维标识、数据库角色和原因。 |
 
-Web 和独立 Worker 入口当前调用 `Store.initialize()` 建表。历史 `project_id` 需要按[迁移顺序](#migrations)另行绑定到正式项目。
+发布时显式执行迁移，Web 和独立 Worker 校验已应用版本。旧的运行、等待和保存失败记录在升级时解除旧租约。可确认异步的运行或等待任务归入等待，其余归入待核对并保留上游编号和用量。历史 `project_id` 需要按[迁移顺序](#migrations)另行绑定到正式项目。
 
 <a id="chapter-11"></a>
 
