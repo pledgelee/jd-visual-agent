@@ -2,21 +2,39 @@
 
 from datetime import datetime, timedelta, timezone
 import os
+from pathlib import Path
 import secrets
+import tempfile
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from psycopg2 import sql
+from psycopg2.extras import Json
 
 from backend.app import create_app
 from backend.migrations import migrate
+from backend.providers.base import ModelInfo
+from backend.providers.registry import ProviderRegistry
+from backend.settings import ProviderConfig
 from backend.store import Store
+from backend.worker import Worker
+from scripts.testing.t31_provider import RecordingProvider, image_bytes
 
 
 SITE = "https://permissions.example.test"
 OWNER_PASSWORD = "owner-password"
+PROVIDER = ProviderConfig("permissions-fixture", "Fixture", "https://permissions.invalid",
+                          "permissions_fixture", "UNUSED_FIXTURE_KEY")
+
+
+class PermissionProvider(RecordingProvider):
+    # Exercise the paid authorization branch using an adapter with no network I/O.
+    simulation_only = False
+
+    def list_models(self):
+        return [ModelInfo(PROVIDER.id, "approved-model", "image", ["generate", "edit"], ["1024x1024"], ["low"])]
 
 
 @unittest.skipUnless(os.environ.get("JD_QA_ROOT"), "requires scripts/testing/local_services.py")
@@ -76,6 +94,169 @@ class PermissionApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()["project"]["id"]
 
+    def generation(self):
+        directory = tempfile.TemporaryDirectory(dir=os.environ["JD_QA_ROOT"])
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        provider = PermissionProvider(PROVIDER)
+        provider.log = root / "provider-events.jsonl"
+        self.enterContext(patch.dict("backend.providers.registry.ADAPTERS", {PROVIDER.adapter: lambda _: provider}))
+        self.enterContext(patch("backend.app.load_providers", return_value=[PROVIDER]))
+        self.enterContext(patch.dict(os.environ, {"MINIO_PRIVATE_BUCKET": os.environ["JD_QA_PRIVATE_BUCKET"]}))
+        return Worker(self.store, ProviderRegistry([PROVIDER]), root), provider
+
+    def grant(self, project, *, operation="generate", scope=None):
+        response = self.owner.post(f"/api/projects/{project}/authorizations", json={
+            "provider_id": PROVIDER.id, "model": "approved-model", "modality": "image", "operation": operation,
+            "size": "1024x1024", "quality": "low", "max_calls": 20, "max_images": 20,
+            "expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(), "scope": scope or {},
+        })
+        self.assertEqual(response.status_code, 201, response.text)
+        return response.json()["authorization"]["id"]
+
+    @staticmethod
+    def job_input(project, authorization, **overrides):
+        return {"project_id": project, "authorization_id": authorization, "provider_id": PROVIDER.id,
+                "model": "approved-model", "modality": "image", "operation": "generate",
+                "prompt": "synthetic", "size": "1024x1024", "quality": "low", "count": 1, **overrides}
+
+    def queue(self, payload, project):
+        return self.store.create_job({
+            **payload, "project_id_uuid": project, "provider_base_url": PROVIDER.base_url, "adapter": PROVIDER.adapter,
+        }, str(uuid4()), "fixture")[0]
+
+    def test_worker_denies_durable_job_outside_approved_scope(self):
+        worker, provider = self.generation()
+        project = self.project()
+        other = self.project("项目二")
+        authorization = self.grant(project)
+        fixed_count_authorization = self.grant(project, scope={"count": 1})
+        for job_project, overrides in (
+            (other, {}),
+            (project, {"model": "unapproved-model"}),
+            (project, {"modality": "video"}),
+            (project, {"operation": "edit"}),
+            (project, {"size": "1536x1024"}),
+            (project, {"quality": "high"}),
+            (project, {"count": 5}),
+        ):
+            with self.subTest(project_matches=job_project == project, overrides=overrides):
+                job = self.queue(self.job_input(job_project, authorization, **overrides), job_project)
+                self.assertTrue(worker.run_once())
+                self.assertFalse(provider.log.exists(), "out-of-scope job reached the provider")
+                self.assertEqual(self.store.job(job["id"])["status"], "failed")
+                self.assertFalse(self.store.job(job["id"])["authorization_consumed"])
+        job = self.queue(self.job_input(project, fixed_count_authorization, count=2), project)
+        self.assertTrue(worker.run_once())
+        self.assertEqual(self.store.job(job["id"])["status"], "failed")
+        self.assertFalse(provider.log.exists(), "job exceeded its approved image count")
+
+    def test_project_edit_rejects_unscoped_and_foreign_private_references(self):
+        worker, provider = self.generation()
+        project = self.project()
+        other = self.project("项目二")
+        operator, operator_id = self.operator()
+        self.assertEqual(self.owner.post(f"/api/projects/{project}/members", json={"user_id": operator_id}).status_code, 201)
+        for asset_project in (None, other):
+            with self.subTest(asset_project=asset_project):
+                asset_id = str(uuid4())
+                self.store.save_asset(asset_id, f"qa/{asset_id}.png", "image/png", image_bytes(),
+                                      project_id_uuid=asset_project, storage_location="private")
+                authorization = self.grant(project, operation="edit", scope={"reference_asset_id": asset_id})
+                payload = self.job_input(project, authorization, operation="edit", reference_asset_id=asset_id)
+                key = str(uuid4())
+                response = operator.post("/api/jobs", json={**payload, "idempotency_key": key})
+                self.assertEqual(response.status_code, 404, response.text)
+                self.assertIsNone(self.store.job_by_request(key))
+                self.assertFalse(worker.run_once())
+
+                job = self.queue(payload, project)
+                with patch.object(self.store, "read_asset", wraps=self.store.read_asset) as read_asset:
+                    self.assertTrue(worker.run_once())
+                    read_asset.assert_not_called()
+                self.assertEqual(self.store.job(job["id"])["status"], "failed")
+                self.assertFalse(provider.log.exists(), "out-of-project reference reached the provider")
+
+    def test_worker_denies_unapproved_reference_in_same_project(self):
+        worker, provider = self.generation()
+        project = self.project()
+        asset_id = str(uuid4())
+        self.store.save_asset(asset_id, f"qa/{asset_id}.png", "image/png", image_bytes(),
+                              project_id_uuid=project, storage_location="private")
+        authorization = self.grant(project, operation="edit", scope={"reference_asset_id": str(uuid4())})
+        job = self.queue(self.job_input(project, authorization, operation="edit", reference_asset_id=asset_id), project)
+        with patch.object(self.store, "read_asset", wraps=self.store.read_asset) as read_asset:
+            self.assertTrue(worker.run_once())
+            read_asset.assert_not_called()
+        self.assertEqual(self.store.job(job["id"])["status"], "failed")
+        self.assertFalse(provider.log.exists())
+
+    def test_worker_denies_job_changed_between_reservation_and_handoff(self):
+        worker, provider = self.generation()
+        project = self.project()
+        authorization = self.grant(project)
+        job = self.queue(self.job_input(project, authorization), project)
+        begin_dispatch = self.store.begin_job_dispatch
+
+        def change_request(*args):
+            dispatch_id = begin_dispatch(*args)
+            with self.store.database() as connection, connection.cursor() as cursor:
+                cursor.execute("UPDATE generation_jobs SET request=request || %s WHERE id=%s",
+                               (Json({"count": 2}), job["id"]))
+            return dispatch_id
+
+        with patch.object(self.store, "begin_job_dispatch", side_effect=change_request):
+            self.assertTrue(worker.run_once())
+        self.assertFalse(provider.log.exists(), "a changed job reached the provider")
+        self.assertEqual(self.store.job(job["id"])["status"], "failed")
+
+    def test_worker_releases_quota_if_revoked_before_handoff(self):
+        worker, provider = self.generation()
+        project = self.project()
+        authorization = self.grant(project)
+        job = self.queue(self.job_input(project, authorization), project)
+        begin_dispatch = self.store.begin_job_dispatch
+
+        def revoke_after_dispatch_intent(*args):
+            dispatch_id = begin_dispatch(*args)
+            response = self.owner.post(f"/api/projects/{project}/authorizations/{authorization}/revoke")
+            self.assertEqual(response.status_code, 200, response.text)
+            return dispatch_id
+
+        with patch.object(self.store, "begin_job_dispatch", side_effect=revoke_after_dispatch_intent):
+            self.assertTrue(worker.run_once())
+        self.assertFalse(provider.log.exists(), "revoked job reached the provider")
+        current = self.store.job(job["id"])
+        self.assertEqual(current["status"], "failed")
+        self.assertFalse(current["authorization_consumed"])
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT used_calls, used_images FROM execution_authorizations WHERE id=%s", (authorization,))
+            self.assertEqual(cursor.fetchone(), (0, 0))
+
+    def test_worker_submits_authorized_same_project_reference_after_logout(self):
+        worker, provider = self.generation()
+        project = self.project()
+        operator, operator_id = self.operator()
+        response = self.owner.post(f"/api/projects/{project}/members", json={"user_id": operator_id})
+        self.assertEqual(response.status_code, 201, response.text)
+        upload = operator.post(f"/api/assets?project_id={project}", content=image_bytes())
+        self.assertEqual(upload.status_code, 201, upload.text)
+        asset_id = upload.json()["id"]
+        another_upload = self.owner.post(f"/api/assets?project_id={self.project('项目二')}", content=image_bytes())
+        self.assertEqual(another_upload.status_code, 201, another_upload.text)
+        self.assertNotEqual(asset_id, another_upload.json()["id"])
+        retry = operator.post(f"/api/assets?project_id={project}", content=image_bytes())
+        self.assertEqual(retry.status_code, 201, retry.text)
+        self.assertEqual(retry.json()["id"], asset_id)
+        authorization = self.grant(project, operation="edit", scope={"reference_asset_id": asset_id})
+        payload = self.job_input(project, authorization, operation="edit", reference_asset_id=asset_id)
+        response = operator.post("/api/jobs", json={**payload, "idempotency_key": str(uuid4())})
+        self.assertEqual(response.status_code, 202, response.text)
+        self.assertEqual(self.owner.post("/api/auth/logout", json={}).status_code, 200)
+        self.assertTrue(worker.run_once())
+        self.assertEqual(len(provider.log.read_text(encoding="utf-8").splitlines()), 1)
+        self.assertEqual(self.store.job(response.json()["job"]["id"])["status"], "succeeded")
+
     def test_project_membership_filters_objects_and_revoked_session_is_denied(self):
         project = self.project()
         other = self.project("项目二")
@@ -115,7 +296,7 @@ class PermissionApiTests(unittest.TestCase):
         rows = self.store.approvals(store_id=self.owner.get("/api/auth/session").json()["store"]["id"], project_id=project)
         self.assertEqual(len(rows), 2)
 
-    def test_revoked_or_expired_authorization_blocks_new_consumption_but_keeps_consumed_job(self):
+    def test_revoked_authorization_blocks_reusing_a_reservation_for_new_submission(self):
         project = self.project()
         owner_id = self.owner.get("/api/auth/session").json()["user"]["id"]
         store_id = self.owner.get("/api/auth/session").json()["store"]["id"]
@@ -134,7 +315,8 @@ class PermissionApiTests(unittest.TestCase):
         self.assertTrue(self.store.revoke_execution_authorization(
             store_id=store_id, project_id=project, authorization_id=str(authorization["id"]),
         ))
-        self.assertTrue(self.store.consume_execution_authorization(job["id"], "worker-one")[0])
+        self.assertEqual(self.store.consume_execution_authorization(job["id"], "worker-one"),
+                         (False, "authorization_invalid"))
 
 
 if __name__ == "__main__":

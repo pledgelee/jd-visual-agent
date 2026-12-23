@@ -119,7 +119,7 @@ def check_accounts(recovery_env):
         assert store.consume_execution_authorization(job["id"], "permission-worker")[0]
         checked_json(owner.post(f"/api/projects/{project['id']}/authorizations/{authorization['id']}/revoke",
                                 headers=headers, json={}), 200)
-        assert store.consume_execution_authorization(job["id"], "permission-worker")[0]
+        assert store.consume_execution_authorization(job["id"], "permission-worker") == (False, "authorization_invalid")
         checked_json(owner.post("/api/owner-transfers", headers=headers, json={
             "target_id": active["id"], "expected_version": active["version"],
         }))

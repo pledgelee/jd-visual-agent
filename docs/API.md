@@ -238,12 +238,12 @@
 | `DELETE /api/projects/{id}/members/{user_id}` | 负责人 | `{removed:true}`，即时撤销后续对象访问 | 403/404 |
 | `POST /api/projects/{id}/approvals` | `operator_review` 只能 `decision=pending`。`owner_adoption` 必须引用同项目、同目标和同版本的运营初审 | 单独的 `approval` 行和 allowlisted 审计。采纳源记录一次性锁定 | 403/409 |
 | `GET /api/projects/{id}/approvals` | 项目成员或负责人 | 当前项目审批记录和 `allowed_actions` | 403 |
-| `POST /api/projects/{id}/authorizations` | provider、model、modality、operation、size、quality、`max_calls`、`max_images`、未来 `expires_at`、可选 `scope` | 负责人批准的冻结授权 ID、额度和有效期 | 403/422 |
+| `POST /api/projects/{id}/authorizations` | `provider_id`、`model`、`modality`、`operation`、`size`、`quality`、`max_calls`、`max_images`、未来 `expires_at`。编辑授权在 `scope.reference_asset_id` 指定批准的参考图。`scope.count` 可冻结每次调用的张数。 | 负责人批准的冻结授权 ID、额度和有效期 | 403/422 |
 | `POST /api/projects/{id}/authorizations/{authorization_id}/revoke` | 负责人 | `status=revoked`，写授权撤回审计 | 403/404 |
 | `GET /api/models` | 任一 active 店铺会话 | 模型目录附带 `allowed_actions` 和安全 `denial_reasons` | 401 |
 | `GET /api/jobs`、`GET /api/jobs/{id}` | 负责人全店，运营仅成员项目 | 过滤后的任务、资产、`allowed_actions` 和 `denial_reasons` | 401/403/404 |
-| `POST /api/jobs` | 正式非模拟供应商必须提供负责人批准的 `authorization_id`，且请求参数完全匹配冻结范围 | 任务绑定 `project_id_uuid`、授权、请求人和幂等键 | 403/409 |
+| `POST /api/jobs` | 正式非模拟供应商必须提供负责人批准的 `authorization_id`。项目、供应商、模型、媒体、操作、尺寸、质量、参考图及调用张数须符合冻结授权和剩余额度。项目编辑中的参考图须归属同一项目。 | 任务绑定 `project_id_uuid`、授权、请求人和幂等键 | 403 授权不匹配、失效或额度不足。404 参考图不存在或不属于本项目。409 幂等冲突。 |
 | `POST /api/jobs/{id}/cancel`、`POST /api/jobs/{id}/recover` | 当前项目成员或负责人 | 取消或原响应恢复 | 403/409 |
 | `POST /api/assets?project_id={id}`、`GET /api/assets/{id}` | 上传、读取和 `download=true` 均检查项目对象范围 | 私有对象只返回受保护入口 | 401/403/404 |
 
-Worker 使用独立服务身份。第一次正式提交在派发锁内再次锁定授权并核对撤回、过期和额度。负责人退出浏览器不会撤回已消耗的授权，已派发任务继续保存和轮询。撤回或过期发生在首次派发前时任务失败且不调用供应商。所有允许和拒绝路径均使用服务端 request_id，拒绝审计不写入原始提示词、凭据或上游响应。
+Worker 使用独立服务身份。每次新提交按持久化任务复核授权范围并占用额度，进入供应商适配器前在派发锁内再次核对任务、授权和参考图归属。确认在调用前拒绝时，同一事务将任务置为失败、归还已占用的调用及图片额度并记录授权拒绝审计。负责人退出浏览器后，有效授权继续执行。已派发任务沿原请求保存和轮询，结果不明时保留额度待核对。拒绝审计记录服务端 request_id 和错误码。

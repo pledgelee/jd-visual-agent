@@ -2196,7 +2196,9 @@ tr:last-child td{border-bottom:0}
 </tr>
 </tbody>
 </table></div>
-<p>费用占用在创建执行尝试时只做一次。Worker 提交前复查原占用与授权，不二次扣减。每次重试先判断是否会新增上游调用。确认未提交或确认未计费时释放相应费用占用。已发出的调用仍计入批准次数，恢复已有结果不再占用。结果未知时留待核对，禁止自动改成第二次付费调用。</p><h2 id="doc-api">接口设计</h2>
+<p>费用占用在创建执行尝试时只做一次。Worker 提交前复查原占用与授权，不二次扣减。每次重试先判断是否会新增上游调用。确认未提交或确认未计费时释放相应费用占用。已发出的调用仍计入批准次数，恢复已有结果不再占用。结果未知时留待核对，禁止自动改成第二次付费调用。</p>
+<p><a href="#t-03">T-03</a> 在 Worker 领取任务后按同项目的授权原子占用一次调用及请求张数，再持派发锁复核持久化参数和参考图归属。确认在进入供应商适配器前拦截提交时，事务同时扣回原授权的 used_calls 和 used_images、清除任务的 authorization_consumed 并将任务置为 failed。保留已有派发编号和拒绝审计供核对。进程中断或已进入适配器的尝试保留占用，供 <a href="#t-27">T-27</a> 使用提交证据和费用记录对账。</p>
+<p>新上传的项目参考图按存储位置、项目 UUID 和内容摘要去重。历史资产保留原 ID。项目编辑要求参考图记录的项目 UUID 与任务一致，包括私有桶中历史上未关联项目的记录。</p><h2 id="doc-api">接口设计</h2>
 <p>当前工作台路由由 <a href="../backend/app.py">backend/app.py</a> 提供。V1 账号、项目、审批和交付接口列在<a href="#chapter-12">目标契约</a>。</p>
 
 <h2 id="current-api">当前接口</h2>
@@ -2813,7 +2815,7 @@ tr:last-child td{border-bottom:0}
 </tr>
 <tr>
 <td><code>POST /api/projects/{id}/authorizations</code></td>
-<td>provider、model、modality、operation、size、quality、<code>max_calls</code>、<code>max_images</code>、未来 <code>expires_at</code>、可选 <code>scope</code></td>
+<td><code>provider_id</code>、<code>model</code>、<code>modality</code>、<code>operation</code>、<code>size</code>、<code>quality</code>、<code>max_calls</code>、<code>max_images</code>、未来 <code>expires_at</code>。编辑授权在 <code>scope.reference_asset_id</code> 指定批准的参考图。<code>scope.count</code> 可冻结每次调用的张数。</td>
 <td>负责人批准的冻结授权 ID、额度和有效期</td>
 <td>403/422</td>
 </tr>
@@ -2837,9 +2839,9 @@ tr:last-child td{border-bottom:0}
 </tr>
 <tr>
 <td><code>POST /api/jobs</code></td>
-<td>正式非模拟供应商必须提供负责人批准的 <code>authorization_id</code>，且请求参数完全匹配冻结范围</td>
+<td>正式非模拟供应商必须提供负责人批准的 <code>authorization_id</code>。项目、供应商、模型、媒体、操作、尺寸、质量、参考图及调用张数须符合冻结授权和剩余额度。项目编辑中的参考图须归属同一项目。</td>
 <td>任务绑定 <code>project_id_uuid</code>、授权、请求人和幂等键</td>
-<td>403/409</td>
+<td>403 授权不匹配、失效或额度不足。404 参考图不存在或不属于本项目。409 幂等冲突。</td>
 </tr>
 <tr>
 <td><code>POST /api/jobs/{id}/cancel</code>、<code>POST /api/jobs/{id}/recover</code></td>
@@ -2855,7 +2857,7 @@ tr:last-child td{border-bottom:0}
 </tr>
 </tbody>
 </table></div>
-<p>Worker 使用独立服务身份。第一次正式提交在派发锁内再次锁定授权并核对撤回、过期和额度。负责人退出浏览器不会撤回已消耗的授权，已派发任务继续保存和轮询。撤回或过期发生在首次派发前时任务失败且不调用供应商。所有允许和拒绝路径均使用服务端 request_id，拒绝审计不写入原始提示词、凭据或上游响应。</p><h2 id="doc-decisions">重要决策</h2>
+<p>Worker 使用独立服务身份。每次新提交按持久化任务复核授权范围并占用额度，进入供应商适配器前在派发锁内再次核对任务、授权和参考图归属。确认在调用前拒绝时，同一事务将任务置为失败、归还已占用的调用及图片额度并记录授权拒绝审计。负责人退出浏览器后，有效授权继续执行。已派发任务沿原请求保存和轮询，结果不明时保留额度待核对。拒绝审计记录服务端 request_id 和错误码。</p><h2 id="doc-decisions">重要决策</h2>
 <p>六项负责人决定于 2026-12-22 确认。具体取舍与影响见 <a href="adr/README.md">ADR 索引</a>。目标架构和配置初值见 <a href="#doc-architecture">ARCHITECTURE.md</a>。</p>
 
 <h2 id="decisions">16. 负责人决策与真实配置</h2>

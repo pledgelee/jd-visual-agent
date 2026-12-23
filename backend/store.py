@@ -1,5 +1,4 @@
 from contextlib import contextmanager
-from datetime import datetime, timezone
 from hashlib import sha256
 import os
 import uuid
@@ -16,6 +15,7 @@ from backend.events import (
 )
 
 from backend.migrations import SchemaMismatch, check_schema
+from backend.permissions import matches_execution_scope, reference_in_project
 from backend.settings import generation_storage
 
 
@@ -153,13 +153,11 @@ class Store:
             row = cursor.fetchone()
             if not row:
                 return None, "authorization_invalid"
-            if request:
-                for key in ("provider_id", "model", "modality", "operation", "size", "quality"):
-                    if str(row[key]) != str(request.get(key)):
-                        return None, "authorization_scope_mismatch"
-                scope = row["scope"] or {}
-                if scope.get("reference_asset_id") and str(scope["reference_asset_id"]) != str(request.get("reference_asset_id")):
-                    return None, "authorization_scope_mismatch"
+            if request is not None and not matches_execution_scope(row, project_id, request):
+                return None, "authorization_scope_mismatch"
+            if request is not None and (row["used_calls"] >= row["max_calls"]
+                                        or row["used_images"] + request["count"] > row["max_images"]):
+                return None, "authorization_exhausted"
             return dict(row), None
 
     def create_execution_authorization(self, *, store_id: str, project_id: str, approved_by: str,
@@ -343,31 +341,29 @@ class Store:
             row = cursor.fetchone()
             return dict(row) if row else None
 
-    def consume_execution_authorization(self, job_id: str, worker_id: str) -> tuple[bool, str | None]:
+    def consume_execution_authorization(self, job_id: str, worker_id: str, *,
+                                        prepared_job: dict | None = None) -> tuple[bool, str | None]:
         """Atomically consume one call and the requested image count for a job."""
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute("""
-                SELECT job.*, auth.project_id, auth.status AS authorization_status,
-                       auth.expires_at, auth.revoked_at, auth.max_calls, auth.max_images,
-                       auth.used_calls, auth.used_images, auth.provider_id AS auth_provider_id,
-                       auth.model AS auth_model, auth.modality AS auth_modality,
-                       auth.operation AS auth_operation, auth.size AS auth_size, auth.quality AS auth_quality
-                FROM generation_jobs job
-                LEFT JOIN execution_authorizations auth ON auth.id=job.authorization_id
-                WHERE job.id=%s AND job.claimed_by=%s AND job.status='running'
-                FOR UPDATE OF job
+                SELECT project_id_uuid, authorization_id, authorization_consumed, request
+                FROM generation_jobs WHERE id=%s AND claimed_by=%s AND status='running'
+                    AND lease_until > clock_timestamp() AND dispatch_id IS NULL
+                FOR UPDATE
             """, (job_id, worker_id))
             job = cursor.fetchone()
             if not job:
                 return False, "job_lease_lost"
-            if job["authorization_consumed"]:
-                return True, None
+            if prepared_job is not None and not self._same_submission(job, prepared_job):
+                return False, "authorization_scope_mismatch"
             if not job["authorization_id"]:
                 return False, "authorization_missing"
-            if (job["authorization_status"] != "approved" or job["revoked_at"] is not None or
-                    job["expires_at"] <= datetime.now(timezone.utc)):
-                return False, "authorization_invalid"
-            count = int((job["request"] or {}).get("count", 1))
+            refusal = self._dispatch_authorization_refusal(cursor, job)
+            if refusal:
+                return False, refusal
+            if job["authorization_consumed"]:
+                return True, None
+            count = job["request"]["count"]
             cursor.execute("""
                 UPDATE execution_authorizations
                 SET used_calls=used_calls+1, used_images=used_images+%s
@@ -380,6 +376,24 @@ class Store:
                 return False, "authorization_exhausted"
             cursor.execute("UPDATE generation_jobs SET authorization_consumed=true WHERE id=%s", (job_id,))
             return True, None
+
+    @staticmethod
+    def _same_submission(job, prepared_job) -> bool:
+        return all(job[key] == prepared_job.get(key) for key in ("project_id_uuid", "authorization_id", "request"))
+
+    @staticmethod
+    def _dispatch_authorization_refusal(cursor, job) -> str | None:
+        cursor.execute("""
+            SELECT *, approved_at <= clock_timestamp() AND expires_at > clock_timestamp() AS current
+            FROM execution_authorizations WHERE id=%s FOR UPDATE
+        """, (job["authorization_id"],))
+        authorization = cursor.fetchone()
+        if (not authorization or authorization["status"] != "approved"
+                or authorization["revoked_at"] is not None or not authorization["current"]):
+            return "authorization_invalid"
+        if not matches_execution_scope(authorization, job["project_id_uuid"], job["request"]):
+            return "authorization_scope_mismatch"
+        return None
 
     def record_permission_denial(self, *, request_id: uuid.UUID, access, action: str,
                                  project_id=None, job_id=None, authorization_id=None, reason: str):
@@ -400,27 +414,42 @@ class Store:
         except (psycopg2.Error, ValueError):
             return
 
-    def record_authorization_denial(self, job_id: str, reason: str):
-        try:
-            with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+    def deny_job_submission(self, job_id: str, worker_id: str, *, reservation: tuple[str, int] | None,
+                            error: str = "当前调用授权已失效或超出批准范围",
+                            error_code: ErrorCode = ErrorCode.AUTHORIZATION_INVALID):
+        """Fail a submission rejected before calling the adapter and release its reservation."""
+        release_quota = reservation is not None
+        with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute("""
+                UPDATE generation_jobs
+                SET status='failed', error=%s, updated_at=now(),
+                    claimed_by=NULL, lease_until=NULL,
+                    authorization_consumed=authorization_consumed AND NOT %s
+                WHERE id=%s AND claimed_by=%s AND status='running' AND lease_until > clock_timestamp()
+                  AND remote_id IS NULL AND dispatch_receipt_status IS NULL
+                  AND (NOT %s OR authorization_consumed)
+                RETURNING id, event_request_id, status, project_id_uuid,
+                          (SELECT store_id FROM projects WHERE id=project_id_uuid) AS store_id
+            """, (error, release_quota, job_id, worker_id, release_quota))
+            row = cursor.fetchone()
+            if row is None:
+                return
+            if reservation:
+                authorization_id, count = reservation
                 cursor.execute("""
-                    SELECT event_request_id, project_id_uuid,
-                           (SELECT store_id FROM projects WHERE id=generation_jobs.project_id_uuid) AS store_id
-                    FROM generation_jobs WHERE id=%s
-                """, (job_id,))
-                row = cursor.fetchone()
-                if not row or not row["store_id"] or not row["project_id_uuid"]:
-                    return
+                    UPDATE execution_authorizations SET used_calls=used_calls-1, used_images=used_images-%s
+                    WHERE id=%s
+                """, (count, authorization_id))
+            self._append_generation_event(connection, row, JobPhase.STATUS_CHANGED, error_code=error_code)
+            if row["store_id"] and error_code == ErrorCode.AUTHORIZATION_INVALID:
                 append_audit_event(
-                    connection,
-                    EventContext(uuid.UUID(str(row["event_request_id"])), store_id=uuid.UUID(str(row["store_id"])),
-                                 project_id=uuid.UUID(str(row["project_id_uuid"]))),
+                    connection, EventContext(uuid.UUID(str(row["event_request_id"])),
+                                             store_id=uuid.UUID(str(row["store_id"])),
+                                             project_id=uuid.UUID(str(row["project_id_uuid"]))),
                     AuditAction.AUTHORIZATION_DENIED, object_type=ObjectType.JOB,
-                    object_id=uuid.UUID(str(job_id)), outcome=AuditOutcome.DENIED,
+                    object_id=uuid.UUID(job_id), outcome=AuditOutcome.DENIED,
                     error_code=ErrorCode.AUTHORIZATION_INVALID,
                 )
-        except (psycopg2.Error, ValueError):
-            return
 
     def claim(self, worker_id: str) -> dict | None:
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
@@ -536,7 +565,8 @@ class Store:
         return dispatch_id
 
     @contextmanager
-    def dispatch_handoff(self, job_id: str, worker_id: str, dispatch_id: str):
+    def dispatch_handoff(self, job_id: str, worker_id: str, dispatch_id: str, *,
+                         prepared_job: dict | None = None):
         # Reclamation takes the same lock. Keep it through the adapter call; leases and
         # their heartbeats can still be renewed on a separate connection.
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
@@ -545,7 +575,7 @@ class Store:
             def verify():
                 try:
                     cursor.execute("""
-                        SELECT authorization_id
+                        SELECT project_id_uuid, authorization_id, authorization_consumed, request
                         FROM generation_jobs
                         WHERE id=%s AND claimed_by=%s AND dispatch_id=%s
                           AND status='running' AND lease_until > clock_timestamp()
@@ -555,16 +585,20 @@ class Store:
                 row = cursor.fetchone()
                 if not row:
                     raise LeaseLost("Generation job cannot enter the provider adapter")
+                if prepared_job is not None and not self._same_submission(row, prepared_job):
+                    raise AuthorizationDenied("authorization_scope_mismatch")
                 if row["authorization_id"]:
-                    cursor.execute("""
-                        SELECT status, expires_at, revoked_at FROM execution_authorizations
-                        WHERE id=%s FOR UPDATE
-                    """, (row["authorization_id"],))
-                    authorization = cursor.fetchone()
-                    if (not authorization or authorization["status"] != "approved"
-                            or authorization["revoked_at"] is not None
-                            or authorization["expires_at"] <= datetime.now(timezone.utc)):
-                        raise AuthorizationDenied("Generation authorization changed before provider handoff")
+                    if not row["authorization_consumed"]:
+                        raise AuthorizationDenied("authorization_missing")
+                    refusal = self._dispatch_authorization_refusal(cursor, row)
+                    if refusal:
+                        raise AuthorizationDenied(refusal)
+                reference_id = row["request"].get("reference_asset_id")
+                if row["project_id_uuid"] and reference_id:
+                    cursor.execute("SELECT project_id_uuid FROM generation_assets WHERE id=%s", (reference_id,))
+                    asset = cursor.fetchone()
+                    if not asset or not reference_in_project(asset, row["project_id_uuid"]):
+                        raise AuthorizationDenied("authorization_scope_mismatch")
 
             verify()
             yield verify
@@ -690,8 +724,9 @@ class Store:
             cursor.execute("SELECT * FROM generation_assets WHERE id=%s", (asset_id,))
             existing = cursor.fetchone()
             if existing:
-                if (existing["storage_location"], existing["object_key"], existing["job_id"]) != (storage_location, object_key, job_id):
-                    raise ValueError("Asset ID belongs to another storage location, key or job")
+                if (existing["storage_location"], existing["object_key"], existing["job_id"],
+                        existing["project_id_uuid"]) != (storage_location, object_key, job_id, project_id_uuid):
+                    raise ValueError("Asset ID belongs to another storage location, key, job or project")
                 cursor.execute("DELETE FROM generation_asset_intents WHERE id=%s", (asset_id,))
                 return dict(existing)
             # Insert first to check uniqueness before writing bytes. The earlier intent

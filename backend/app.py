@@ -25,7 +25,7 @@ from backend.media import MAX_IMAGE_BYTES, MEDIA_EXTENSIONS, inspect_image
 from backend.migrations import SchemaMismatch
 from backend.providers.base import is_simulated_provider
 from backend.providers.registry import ProviderRegistry
-from backend.permissions import PermissionDenied, allowed_actions, require_permission
+from backend.permissions import PermissionDenied, allowed_actions, reference_in_project, require_permission
 from backend.settings import ROOT, generation_storage, load_providers, runtime_data_dir, server_mode
 from backend.store import StorageUnavailable, Store
 from backend.worker import Worker, response_path
@@ -501,10 +501,11 @@ def create_app() -> FastAPI:
             raise HTTPException(400, "请填写生成要求")
         if payload.operation == "edit":
             reference = store.asset(str(payload.reference_asset_id)) if payload.reference_asset_id else None
+            if project_uuid and payload.reference_asset_id and (
+                    not reference or not reference_in_project(reference, project_uuid)):
+                raise HTTPException(404, "参考素材不存在")
             if not reference:
                 raise HTTPException(400, "图片编辑需要先选择或上传参考图")
-            if server and project_uuid and reference.get("project_id_uuid") not in (None, project_uuid):
-                raise HTTPException(404, "参考素材不存在")
         elif payload.reference_asset_id:
             raise HTTPException(400, "有参考图时请选择图片编辑")
         config = registry.configs[payload.provider_id]
@@ -553,7 +554,8 @@ def create_app() -> FastAPI:
             raise HTTPException(400, str(error)) from error
         storage_location = generation_storage()
         digest = hashlib.sha256(data).hexdigest()
-        asset_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"jd-visual:reference:{storage_location}:{digest}"))
+        reference_scope = f"{storage_location}:{project_id}" if project_id else storage_location
+        asset_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"jd-visual:reference:{reference_scope}:{digest}"))
         extension = MEDIA_EXTENSIONS[mime]
         asset = await run_in_threadpool(
             store.save_asset, asset_id, f"generation/references/{asset_id}.{extension}", mime, bytes(data),

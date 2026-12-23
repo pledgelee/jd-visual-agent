@@ -9,6 +9,30 @@ from typing import Any
 from uuid import UUID
 
 
+def reference_in_project(asset: dict, project_id: str | UUID) -> bool:
+    asset_project = asset.get("project_id_uuid")
+    return asset_project is not None and str(asset_project) == str(project_id)
+
+
+def matches_execution_scope(authorization: dict, project_id: str | UUID | None, request: dict) -> bool:
+    if project_id is None or str(authorization["project_id"]) != str(project_id):
+        return False
+    fields = ("provider_id", "model", "modality", "operation", "size", "quality")
+    if any(authorization[field] != request.get(field) for field in fields):
+        return False
+    count = request.get("count")
+    if type(count) is not int or not 1 <= count <= min(4, authorization["max_images"]):
+        return False
+    approved_count = authorization["scope"].get("count", count)
+    if type(approved_count) is not int or approved_count != count:
+        return False
+    reference = request.get("reference_asset_id")
+    approved_reference = authorization["scope"].get("reference_asset_id")
+    if authorization["operation"] == "edit":
+        return bool(reference) and reference == approved_reference
+    return reference is None and approved_reference is None
+
+
 @dataclass(frozen=True)
 class ServiceIdentity:
     id: UUID
