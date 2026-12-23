@@ -3,12 +3,14 @@
 import argparse
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from functools import cached_property
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import secrets
 import signal
+import ssl
 import subprocess
 import sys
 import time
@@ -20,14 +22,14 @@ import httpx
 
 from backend.store import Store
 from scripts.testing.local_services import (
-    DATABASE, LEGACY_BODY, LEGACY_KEY, LOOPBACK, await_ready, checked_run, local_port, s3_client, service,
+    DATABASE, LEGACY_BODY, LEGACY_KEY, LOOPBACK, await_ready, checked_run, local_port, loopback_certificate,
+    s3_client, service,
 )
 from scripts.testing.t31_provider import RecordingProvider, SYNC_GATE, image_bytes
 
 
 MODULE = "scripts.testing.t31_runtime_acceptance"
 REPO = Path(__file__).resolve().parents[2]
-SITE = "qa-visual.invalid"
 LIVE = {"status": "ok", "service": "jd-visual-generation"}
 
 
@@ -64,16 +66,13 @@ def configure(root):
     os.environ.update(
         JD_PROVIDER_CONFIG=str(config),
         JD_RUNTIME_MODE="server",
-        JD_PUBLIC_ORIGIN=f"https://{SITE}",
-        JD_WORKBENCH_USERNAME="qa",
-        JD_WORKBENCH_PASSWORD=secrets.token_urlsafe(18),
-        JD_SESSION_TOKEN=secrets.token_urlsafe(18),
+        JD_SETUP_CODE=secrets.token_urlsafe(32),
         JD_HEALTH_TOKEN=secrets.token_urlsafe(18),
         MINIO_PRIVATE_BUCKET=os.environ["JD_QA_PRIVATE_BUCKET"],
     )
 
 
-def child(role, port, pid_file):
+def child(role, port, pid_file, cert_file, key_file):
     from backend.providers.registry import ADAPTERS
 
     ADAPTERS["qa_recording"] = RecordingProvider
@@ -81,7 +80,9 @@ def child(role, port, pid_file):
     if role == "web":
         import uvicorn
 
-        uvicorn.run("backend.app:app", host=LOOPBACK, port=port, access_log=False)
+        os.environ["JD_PUBLIC_ORIGIN"] = f"https://{LOOPBACK}:{port}"
+        uvicorn.run("backend.app:app", host=LOOPBACK, port=port, access_log=False,
+                    ssl_certfile=cert_file, ssl_keyfile=key_file)
     else:
         from backend.worker import main
 
@@ -123,9 +124,12 @@ class Runtime:
         self.db = Store()
         self.public = os.environ["MINIO_BUCKET"]
         self.private = os.environ["MINIO_PRIVATE_BUCKET"]
-        self.auth = (os.environ["JD_WORKBENCH_USERNAME"], os.environ["JD_WORKBENCH_PASSWORD"])
+        self.owner = {"username": "qa", "password": "qa-runtime-test-password"}
         self.bearer = {"Authorization": f"Bearer {os.environ['JD_HEALTH_TOKEN']}"}
-        self.post_headers = {"X-JD-Session": os.environ["JD_SESSION_TOKEN"]}
+
+    @cached_property
+    def certificate(self):
+        return loopback_certificate(self.root, os.environ)
 
     @contextmanager
     def application(self, role, name, *args):
@@ -143,28 +147,41 @@ class Runtime:
 
     @contextmanager
     def web(self, name):
+        cert, key = self.certificate
         port = local_port()
-        with self.application("web", name, "--port", str(port)) as process, httpx.Client(
-            base_url=f"http://{LOOPBACK}:{port}", headers={"Host": SITE}, auth=self.auth, timeout=12, trust_env=False,
+        origin = f"https://{LOOPBACK}:{port}"
+        with self.application("web", name, "--port", str(port),
+                              "--cert-file", cert, "--key-file", key) as process, httpx.Client(
+            base_url=origin, headers={"Origin": origin}, timeout=12, trust_env=False,
+            verify=ssl.create_default_context(cafile=str(cert)),
         ) as client:
             def live():
                 try:
-                    return client.get("/api/health", auth=None).status_code == 200
+                    return client.get("/api/health").status_code == 200
                 except httpx.TransportError:
                     return False
 
             await_ready(process.launcher, "T-31 Web", live)
+            setup = require_status(client.get("/api/setup"), 200).json()
+            client.headers["X-JD-Session"] = setup["csrf_token"]
+            if not setup["initialized"]:
+                data = dict(self.owner, store_name="QA", display_name="QA", setup_code=os.environ["JD_SETUP_CODE"])
+                require_status(client.post("/api/setup", json=data), 200)
+            login = require_status(client.post("/api/auth/login", json=self.owner), 200).json()
+            assert login["user"]["role"] == "owner"
+            client.headers["X-JD-Session"] = login["csrf_token"]
+            assert require_status(client.get("/api/auth/session"), 200).json() == login
             yield client, process
 
     def worker(self, name):
         return self.application("worker", name)
 
     def ready(self, client):
-        return client.get("/api/system/health", headers=self.bearer, auth=None)
+        return client.get("/api/system/health", headers=self.bearer)
 
     def submit(self, client, model):
         payload = {"provider_id": "qa-provider", "model": model, "prompt": "synthetic test", "idempotency_key": str(uuid.uuid4())}
-        result = require_status(client.post("/api/jobs", json=payload, headers=self.post_headers), 202).json()
+        result = require_status(client.post("/api/jobs", json=payload), 202).json()
         assert result["created"] and result["job"]["status"] == "queued"
         return result["job"]["id"], payload
 
@@ -184,7 +201,7 @@ class Runtime:
         return result
 
     def recover(self, client, job_id, expected=200):
-        response = require_status(client.post(f"/api/jobs/{job_id}/recover", headers=self.post_headers), expected)
+        response = require_status(client.post(f"/api/jobs/{job_id}/recover"), expected)
         if expected == 200:
             assert response.json() == {"status": "queued", "action": "save_existing_response"}
 
@@ -220,7 +237,7 @@ class Runtime:
             result = body.read()
         assert result == image_bytes()
         assert require_status(client.get(asset["url"]), 200).content == result
-        require_status(client.get(asset["url"], auth=None), 401)
+        require_status(client.get(asset["url"], headers={"Cookie": ""}), 401)
         with closing(s3_client(os.environ, signed=False)) as anonymous:
             try:
                 unexpected = anonymous.get_object(Bucket=self.private, Key=key)
@@ -285,7 +302,7 @@ def sync_recovery(runtime):
                 assert second_worker.pid != first_worker.pid and second_web.launcher.poll() is None
                 job = runtime.wait_job(web, job_id, "succeeded")
                 assert job["remote_id"] == "qa-remote-sync" and job["usage"] == {"images": 1}
-                replay = require_status(web.post("/api/jobs", json=payload, headers=runtime.post_headers), 202).json()
+                replay = require_status(web.post("/api/jobs", json=payload), 202).json()
                 assert replay == {"created": False, "job": job}
                 runtime.events(("submit", "sync", first_worker.pid))
                 asset_url, key = runtime.output(web, job)
@@ -381,10 +398,10 @@ def worker_heartbeats(runtime):
 
 def dependency_health(runtime):
     with runtime.web("only") as (web, _):
-        require_status(web.get("/api/system/health", auth=None), 401)
+        require_status(web.get("/api/system/health"), 401)
 
         def check(label, status, field, expected):
-            assert require_status(web.get("/api/health", auth=None), 200).json() == LIVE
+            assert require_status(web.get("/api/health"), 200).json() == LIVE
             result = require_status(runtime.ready(web), status).json()
             assert result[field] == expected
             incident = result["request_id"]
@@ -434,10 +451,12 @@ def main():
     parser.add_argument("--child", choices=("web", "worker"), help=argparse.SUPPRESS)
     parser.add_argument("--port", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--pid-file", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--cert-file", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--key-file", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     root = require_fixture()
     if args.child:
-        child(args.child, args.port, args.pid_file)
+        child(args.child, args.port, args.pid_file, args.cert_file, args.key_file)
         return
     if not args.case or (args.legacy and args.case != "migrate"):
         parser.error("choose an acceptance case and use --legacy only with migrate")

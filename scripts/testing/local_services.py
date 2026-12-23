@@ -87,6 +87,18 @@ def checked_run(command, env, *, timeout=30):
         raise RuntimeError(f"{Path(command[0]).name} exited {result.returncode}\n{result.stdout}{result.stderr}")
 
 
+def loopback_certificate(root, env):
+    openssl = shutil.which("openssl", path=env.get("PATH"))
+    if not openssl:
+        raise RuntimeError("Loopback HTTPS requires openssl on PATH")
+    cert, key, config = root / "loopback.crt", root / "loopback.key", root / "openssl.cnf"
+    config.write_text("[req]\ndistinguished_name = fixture_subject\n[fixture_subject]\n", encoding="ascii")
+    checked_run([openssl, "req", "-config", config, "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                 "-subj", f"/CN={LOOPBACK}", "-addext", f"subjectAltName=IP:{LOOPBACK}",
+                 "-keyout", key, "-out", cert], env)
+    return cert, key
+
+
 @contextmanager
 def service(command, env, log, stop=None, *, cwd=None):
     with log.open("wb") as output:
