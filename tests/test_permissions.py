@@ -9,7 +9,9 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
+import httpx
 from fastapi.testclient import TestClient
+import psycopg2
 from psycopg2 import sql
 from psycopg2.extras import Json
 
@@ -18,7 +20,7 @@ from backend.migrations import migrate
 from backend.providers.base import ModelInfo
 from backend.providers.registry import ProviderRegistry
 from backend.settings import ProviderConfig
-from backend.store import Store
+from backend.store import StorageUnavailable, Store
 from backend.worker import Worker
 from scripts.testing.t31_provider import RecordingProvider, image_bytes
 
@@ -130,6 +132,190 @@ class PermissionApiTests(unittest.TestCase):
         return self.store.create_job({
             **payload, "project_id_uuid": project, "provider_base_url": PROVIDER.base_url, "adapter": PROVIDER.adapter,
         }, str(uuid4()), "fixture")[0]
+
+    def test_formal_job_events_record_handoff_receipt_and_quota_with_current_membership(self):
+        worker, provider = self.generation()
+        operator, operator_id = self.operator()
+        outsider, _ = self.operator("outsider")
+        project = self.project()
+        membership_url = f"/api/projects/{project}/members"
+        added = self.owner.post(membership_url, json={"user_id": operator_id})
+        self.assertEqual(added.status_code, 201, added.text)
+        grant = self.grant(project)
+
+        def events(client, job_id, request_id):
+            return client.get(f"/api/jobs/{job_id}/events", params={"request_id": request_id})
+
+        for timeout in (False, True):
+            with self.subTest(timeout=timeout):
+                created = operator.post("/api/jobs", json=self.job_input(
+                    project, grant, idempotency_key=str(uuid4()), prompt="synthetic-private-prompt",
+                ))
+                self.assertEqual(created.status_code, 202, created.text)
+                job_id, request_id = created.json()["job"]["id"], created.headers["X-Request-ID"]
+                initial = events(operator, job_id, request_id)
+                self.assertEqual(initial.status_code, 200, initial.text)
+                self.assertEqual([row["action"] for row in initial.json()["items"]], ["created"])
+                self.assertEqual(events(outsider, job_id, request_id).status_code, 403)
+
+                def submit(request, reference):
+                    provider.record("submit", request.model)
+                    inside = events(self.owner, job_id, request_id).json()["items"]
+                    self.assertEqual((inside[0]["action"], inside[0]["attempt_no"]), ("submitted", 1))
+                    if timeout:
+                        raise httpx.ReadTimeout("synthetic-private-transport-detail")
+                    result = provider.success("synthetic-private-receipt")
+                    result.usage.update(input_tokens=12, output_tokens=True, raw="synthetic-private-usage")
+                    return result
+
+                with patch.object(provider, "submit", side_effect=submit) as call:
+                    self.assertTrue(worker.run_once())
+                    self.assertFalse(worker.run_once())
+                    call.assert_called_once()
+                history = events(operator, job_id, request_id)
+                self.assertEqual(history.status_code, 200, history.text)
+                rows = list(reversed(history.json()["items"]))
+                self.assertEqual([row["action"] for row in rows], [
+                    "created", "claimed", "prepared", "submitted",
+                    *(["status_changed"] if timeout else ["responded", "saved"]),
+                ])
+                self.assertTrue(all(row["actor_id"] == operator_id and row["project_id"] == project for row in rows))
+                self.assertEqual(rows[-1]["attempt_no"], 1)
+                self.assertEqual(rows[-1]["usage"], {} if timeout else {"input_tokens": 12, "image_count": 1})
+                self.assertEqual(rows[-1]["result"], "uncertain" if timeout else "succeeded")
+                self.assertEqual(rows[-1]["error_code"], "provider_timeout" if timeout else None)
+                self.assertNotIn("synthetic-private", history.text)
+                audit = self.owner.get("/api/audit-events", params={"request_id": request_id}).json()["items"]
+                self.assertEqual([(row["action"], row["object_type"], row["object_id"], row["actor_id"], row["usage"])
+                                  for row in audit], [("quota_consumed", "budget_authorization", grant, operator_id,
+                                                   {"image_count": 1})])
+
+        removed = self.owner.delete(f"{membership_url}/{operator_id}")
+        self.assertEqual(removed.status_code, 200, removed.text)
+        self.assertEqual(events(operator, job_id, request_id).status_code, 403)
+        restored = self.owner.post(membership_url, json={"user_id": operator_id})
+        repeated = self.owner.post(membership_url, json={"user_id": operator_id})
+        self.assertEqual(events(operator, job_id, request_id).status_code, 200)
+        for response, action in ((added, "project_member_added"), (removed, "project_member_removed"),
+                                 (restored, "project_member_restored"), (repeated, None)):
+            audit = self.owner.get("/api/audit-events", params={"request_id": response.headers["X-Request-ID"]})
+            self.assertEqual([(row["action"], row["project_id"], row["object_type"], row["object_id"])
+                              for row in audit.json()["items"]], [] if action is None else [
+                                  (action, project, "user", operator_id),
+                              ])
+
+    def test_health_errors_are_scoped_to_the_requesting_owner(self):
+        self.enterContext(patch.dict(os.environ, {"MINIO_PRIVATE_BUCKET": os.environ["JD_QA_PRIVATE_BUCKET"]}))
+        operator, _ = self.operator()
+        # This fixture has a healthy database and storage, with no heartbeat.
+        self.assertEqual(operator.get("/api/system/health").status_code, 403)
+        self.assertEqual(operator.get("/api/system/errors").status_code, 403)
+        with self.assertLogs("jdvisual.web", level="WARNING") as logs:
+            owner_health = self.owner.get("/api/system/health")
+        self.assertEqual(owner_health.status_code, 503, owner_health.text)
+        request_id = owner_health.headers["X-Request-ID"]
+        self.assertEqual(owner_health.json()["request_id"], request_id)
+        self.assertIn(request_id, logs.output[0])
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("""
+                INSERT INTO events(kind, request_id, store_id, action, result, error_code)
+                VALUES ('system_error', %s, %s, 'object_storage', 'failed', 'storage_unavailable')
+            """, (request_id, str(uuid4())))
+        for key in ("queue", "recent_job_error", "last_heartbeat_at", "worker_heartbeats"):
+            self.assertNotIn(key, owner_health.json())
+        errors = self.owner.get("/api/system/errors", params={"request_id": request_id}).json()["items"]
+        self.assertEqual([(row["action"], row["error_code"]) for row in errors], [("worker", "worker_unavailable")])
+
+        probe = self.new_client().get("/api/system/health", headers={
+            "Authorization": "Bearer " + os.environ["JD_HEALTH_TOKEN"],
+        })
+        self.assertEqual(probe.status_code, 503, probe.text)
+        self.assertIn("queue", probe.json())
+        self.assertEqual(self.owner.get("/api/system/errors", params={
+            "request_id": probe.headers["X-Request-ID"],
+        }).json()["items"], [])
+
+    def test_quota_audit_failure_rolls_back_and_retries_without_duplicate_evidence(self):
+        self.generation()
+        project = self.project()
+        grant = self.grant(project)
+        created = self.new_owner_client().post("/api/jobs", json=self.job_input(
+            project, grant, idempotency_key=str(uuid4()),
+        ))
+        self.assertEqual(created.status_code, 202, created.text)
+        job_id = created.json()["job"]["id"]
+        request_id = created.headers["X-Request-ID"]
+        self.store.claim("quota-worker")
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("""
+                CREATE FUNCTION reject_quota_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'synthetic quota audit fault'; END $$;
+                CREATE TRIGGER reject_quota_audit BEFORE INSERT ON audit_events
+                FOR EACH ROW WHEN (NEW.action = 'quota_consumed') EXECUTE FUNCTION reject_quota_audit();
+            """)
+        with self.assertRaises(psycopg2.Error):
+            self.store.consume_execution_authorization(job_id, "quota-worker")
+        self.assertFalse(self.store.job(job_id)["authorization_consumed"])
+        self.assertEqual(self.owner.get("/api/audit-events", params={"request_id": request_id}).json()["items"], [])
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT used_calls, used_images FROM execution_authorizations WHERE id=%s", (grant,))
+            self.assertEqual(cursor.fetchone(), (0, 0))
+            cursor.execute("DROP TRIGGER reject_quota_audit ON audit_events")
+        for _ in range(2):
+            self.assertEqual(self.store.consume_execution_authorization(job_id, "quota-worker"), (True, None))
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT used_calls, used_images FROM execution_authorizations WHERE id=%s", (grant,))
+            self.assertEqual(cursor.fetchone(), (1, 1))
+        audit = self.owner.get("/api/audit-events", params={"request_id": request_id}).json()["items"]
+        self.assertEqual([row["action"] for row in audit], ["quota_consumed"])
+
+    def test_job_operations_keep_lifecycle_origin_and_audit_the_acting_owner(self):
+        worker, provider = self.generation()
+        self.enterContext(patch.dict(os.environ, {"JD_GENERATION_DATA": str(worker.data_dir)}))
+        owner = self.new_owner_client()
+        operator, operator_id = self.operator()
+        owner_id = owner.get("/api/auth/session").json()["user"]["id"]
+        project = self.project()
+        self.assertEqual(owner.post(f"/api/projects/{project}/members", json={"user_id": operator_id}).status_code, 201)
+        grant = self.grant(project)
+
+        def submit(project_id, authorization_id):
+            response = operator.post("/api/jobs", json=self.job_input(
+                project_id, authorization_id, idempotency_key=str(uuid4()),
+            ))
+            self.assertEqual(response.status_code, 202, response.text)
+            return response.json()["job"]["id"], response.headers["X-Request-ID"]
+
+        def check_operation(job_id, original_request, response, action):
+            self.assertEqual(response.status_code, 200, response.text)
+            operation = owner.get("/api/audit-events", params={"request_id": response.headers["X-Request-ID"]})
+            self.assertEqual([(row["action"], row["object_id"], row["actor_id"]) for row in operation.json()["items"]],
+                             [(action, job_id, owner_id)])
+            history = operator.get(f"/api/jobs/{job_id}/events", params={"request_id": original_request})
+            self.assertEqual(history.status_code, 200, history.text)
+            self.assertTrue(all(row["actor_id"] == operator_id for row in history.json()["items"]))
+            return history.json()["items"][0]
+
+        job_id, original = submit(project, grant)
+        cancelled = check_operation(job_id, original, owner.post(f"/api/jobs/{job_id}/cancel"), "job_cancelled")
+        self.assertEqual((cancelled["action"], cancelled["result"]), ("status_changed", "cancelled"))
+
+        job_id, original = submit(project, grant)
+        with patch.object(self.store, "save_asset", side_effect=StorageUnavailable("synthetic outage")):
+            self.assertTrue(worker.run_once())
+        recovered = check_operation(job_id, original, owner.post(f"/api/jobs/{job_id}/recover"), "job_recovered")
+        self.assertEqual((recovered["action"], recovered["result"], recovered["attempt_no"]), ("recovered", "queued", 1))
+        self.assertTrue(worker.run_once())
+        self.assertEqual(owner.get(f"/api/jobs/{job_id}").json()["status"], "succeeded")
+        self.assertEqual(len(provider.log.read_text().splitlines()), 1)
+
+        legacy, _ = self.store.create_job({"project_id": project}, str(uuid4()), "synthetic-legacy")
+        self.assertEqual(owner.get(f"/api/jobs/{legacy['id']}/events").status_code, 403)
+
+    def new_owner_client(self):
+        owner = self.new_client()
+        self.login(owner, "owner", OWNER_PASSWORD)
+        return owner
 
     def test_job_authorization_denials_are_audited_in_request_scope(self):
         _, provider = self.generation()
@@ -399,7 +585,12 @@ class PermissionApiTests(unittest.TestCase):
         worker, provider = self.generation()
         project = self.project()
         authorization = self.grant(project)
-        job = self.queue(self.job_input(project, authorization), project)
+        created = self.new_owner_client().post("/api/jobs", json=self.job_input(
+            project, authorization, idempotency_key=str(uuid4()),
+        ))
+        self.assertEqual(created.status_code, 202, created.text)
+        job = created.json()["job"]
+        filters = {"request_id": created.headers["X-Request-ID"]}
         begin_dispatch = self.store.begin_job_dispatch
 
         def revoke_after_dispatch_intent(*args):
@@ -417,6 +608,12 @@ class PermissionApiTests(unittest.TestCase):
         with self.store.database() as connection, connection.cursor() as cursor:
             cursor.execute("SELECT used_calls, used_images FROM execution_authorizations WHERE id=%s", (authorization,))
             self.assertEqual(cursor.fetchone(), (0, 0))
+        audit = self.owner.get("/api/audit-events", params=filters).json()["items"]
+        self.assertEqual([row["action"] for row in audit], ["authorization_denied", "quota_released", "quota_consumed"])
+        self.assertEqual([(row["object_id"], row["usage"]) for row in audit[1:]],
+                         [(authorization, {"image_count": 1})] * 2)
+        actions = self.owner.get(f"/api/jobs/{job['id']}/events", params=filters).json()["items"]
+        self.assertEqual([row["action"] for row in reversed(actions)], ["created", "claimed", "prepared", "status_changed"])
 
     def test_worker_submits_authorized_same_project_reference_after_logout(self):
         worker, provider = self.generation()

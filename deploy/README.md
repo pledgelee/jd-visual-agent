@@ -29,7 +29,7 @@
 
 7. 分别重启 Web 与 Worker，记录运行时段、重启次数和故障原因。交叉检查原任务 ID、供应商模拟提交次数、上游任务号、产物摘要与费用记录。正常退出时 Worker 停止领取并等在途调用结束。进程被强制终止后，下一 Worker 按租约恢复。
 
-`GET /api/health` 只返回活跃状态和服务身份，可用于探活。`GET /api/system/health` 需要 `Authorization: Bearer <JD_HEALTH_TOKEN>`，就绪返回 200，降级返回 503，并提供 PostgreSQL、迁移版本、MinIO、最近心跳、队列及最近任务错误的状态和诊断编号。MinIO 探测为受限账号执行的 HeadBucket。Worker 心跳超过 90 秒即失效，忙碌期间随任务续租刷新。
+`GET /api/health` 只返回活跃状态和服务身份，可用于探活。`GET /api/system/health` 就绪返回 200，降级返回 503。运维使用 `Authorization: Bearer <JD_HEALTH_TOKEN>` 查看 PostgreSQL、迁移状态、MinIO、心跳、队列和最近任务错误。负责人使用有效会话读取依赖状态，并在数据库可用时按 `X-Request-ID` 查询同店故障码。运维探针和未绑定会话的维护诊断保留在内部，数据库故障时通过服务日志关联请求号。MinIO 探测为受限账号执行的 HeadBucket。Worker 心跳超过 90 秒即失效，忙碌期间随任务续租刷新。
 
 团队通过 HTTPS 登录。运维用密码管理器生成 32 字节随机初始化码，通过受控配置注入 `JD_SETUP_CODE`，单独交给负责人。未配置或初始化完成后无法建店。初始化成功后可移除该配置。浏览器写请求使用与 HttpOnly Cookie 绑定的 `X-JD-Session`。正式模式下只有负责人能访问独立工作台。服务端仅接受模拟适配器的新任务，联网模型的新提交仍待 T-27 费用授权接入。历史已提交任务沿原上游编号查询或从原响应恢复保存。
 
@@ -75,6 +75,8 @@ psql -X -v ON_ERROR_STOP=1 -f deploy/grants.sql
 ```
 
 Web、Worker 和恢复命令通过父表 `events` 写事件。`migrations/0003_events.sql` 中的 `DEFAULT nextval('event_ids')` 需要序列 `USAGE`。两种非迁移角色都需锁定 `account_instance` 的店铺行，脚本提供 `SELECT (store_id)` 和 PostgreSQL 行锁所需的 `UPDATE (singleton)`。恢复角色可插入专用恢复记录和事件，并从 `RETURNING` 读取事件编号。
+
+应用 `0010_generation_event_attempts.sql` 后重跑授权脚本，供运行角色写入尝试号和提交窗口时间。恢复角色继续使用原事件写入权限。
 
 迁移 0007 和 0008 分别添加供应商尝试表和资产写入意图表。重新执行授权脚本后，Web 和 Worker 使用运行角色记录提交与轮询回执。资产对账可读取并锁定意图、更新下次检查时间，在索引落库后清理已完成的意图。账号恢复角色的权限保留在账号与审计范围。 [受限角色演练](../scripts/testing/README.md#deployment-roles)
 
