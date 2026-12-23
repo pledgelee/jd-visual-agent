@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useId, useState, type FormEvent, type ReactNode } from "react";
 import { accountError, AccountError } from "./api";
 
 export function Panel({ title, description, children }: {
@@ -26,11 +26,12 @@ export function ErrorMessage({ error }: { error: AccountError | null }) {
   );
 }
 
-export function ActionForm({ submit, children, label, back }: {
+export function ActionForm({ submit, children, label, back, disabled }: {
   submit(values: FormData): Promise<void>;
   children: ReactNode;
   label: string;
   back?: () => void;
+  disabled?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<AccountError | null>(null);
@@ -54,7 +55,7 @@ export function ActionForm({ submit, children, label, back }: {
 
   return (
     <form method="post" onSubmit={handleSubmit} aria-busy={busy}>
-      <fieldset className="account-fields" disabled={busy}>
+      <fieldset className="account-fields" disabled={busy || disabled}>
         {children}
         <ErrorMessage error={error} />
         <div className="account-actions">
@@ -66,6 +67,10 @@ export function ActionForm({ submit, children, label, back }: {
   );
 }
 
+export function PasswordField() {
+  return <TextField label="当前密码" name="current_password" type="password" autoComplete="current-password" />;
+}
+
 export function TextField({ label, name, type = "text", autoComplete, hint }: {
   label: string;
   name: string;
@@ -73,18 +78,20 @@ export function TextField({ label, name, type = "text", autoComplete, hint }: {
   autoComplete?: string;
   hint?: string;
 }) {
+  const id = useId();
   return (
     <label>
-      <span>{label}</span>
-      <input name={name} type={type} autoComplete={autoComplete} required />
-      {hint && <small>{hint}</small>}
+      <span id={id}>{label}</span>
+      <input name={name} type={type} autoComplete={autoComplete} aria-labelledby={id}
+        aria-describedby={hint ? id + "-hint" : undefined} required />
+      {hint && <small id={id + "-hint"}>{hint}</small>}
     </label>
   );
 }
 
 export function value(values: FormData, name: string): string {
   const entry = values.get(name);
-  if (typeof entry !== "string" || !entry.trim()) throw new AccountError("请补充必填信息。");
+  if (typeof entry !== "string" || !entry) throw new AccountError("请补充必填信息。");
   return entry;
 }
 

@@ -1,16 +1,26 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
-import { createAccounts, type Session } from "./accounts/api";
+import { accountError, createAccounts, type AccountError, type Session } from "./accounts/api";
+import { ErrorMessage } from "./accounts/components";
 import { Dashboard } from "./accounts/Dashboard";
 import { PublicPage } from "./accounts/PublicPage";
 
+type Loading = { kind: "loading"; restore: boolean; notice?: string };
+type View = Loading | { kind: "failed"; retry: Loading; error: AccountError } |
+  { kind: "public"; initialized: boolean; notice?: string } | { kind: "private"; identity: Session };
+
 function App() {
-  const api = useMemo(() => createAccounts(), []);
-  const [identity, setIdentity] = useState<Session | null>(null);
-  const [initialized, setInitialized] = useState(true);
+  const [view, setView] = useState<View>({ kind: "loading", restore: true });
   const [page, setPage] = useState(window.location.hash.slice(2) || "login");
-  const [notice, setNotice] = useState("");
+
+  const returnToLogin = useCallback((notice: string) => {
+    setPage("login");
+    window.location.hash = "/login";
+    setView({ kind: "loading", restore: false, notice });
+  }, []);
+
+  const [api] = useState(() => createAccounts(() => returnToLogin("会话已失效，请重新登录。")));
 
   useEffect(() => {
     const handleHash = () => setPage(window.location.hash.slice(2) || "login");
@@ -19,20 +29,60 @@ function App() {
   }, []);
 
   useEffect(() => {
-    api.session().then(setIdentity).catch(async () => {
-      try { setInitialized((await api.bootstrap()).initialized); }
-      catch { setInitialized(true); }
-    });
+    if (view.kind !== "loading") return;
+    let active = true;
+
+    async function load(pending: Loading) {
+      try {
+        if (pending.restore) {
+          try {
+            const identity = await api.session();
+            if (active) setView({ kind: "private", identity });
+            return;
+          } catch (failure) {
+            if (accountError(failure).code !== "login_required") throw failure;
+          }
+        }
+        if (!active) return;
+        const { initialized } = await api.bootstrap();
+        if (active) setView({ kind: "public", initialized, notice: pending.notice });
+      } catch (failure) {
+        if (active) setView({ kind: "failed", retry: pending, error: accountError(failure) });
+      }
+    }
+
+    void load(view);
+    return () => { active = false; };
+  }, [api, view]);
+
+  const refreshIdentity = useCallback(async () => {
+    const identity = await api.session();
+    setView((current) => current.kind === "private"
+      ? { kind: "private", identity }
+      : current);
   }, [api]);
 
-  async function logout() { await api.logout(); setIdentity(null); setPage("login"); window.location.hash = "/login"; }
-  if (identity) return <Dashboard api={api} identity={identity} onLogout={logout} />;
+  if (view.kind === "private") {
+    return <Dashboard key={view.identity.user.id} api={api} identity={view.identity}
+      onSessionEnded={returnToLogin} refreshIdentity={refreshIdentity} />;
+  }
 
   return (
     <main className="workspace account-public account-stack">
-      {notice && <p className="account-feedback" role="status">{notice}</p>}
-      <PublicPage api={api} page={page} initialized={initialized} onLogin={async () => setIdentity(await api.session())}
-        onDone={(message) => { setNotice(message); setPage("login"); window.location.hash = "/login"; }} />
+      {view.kind === "loading" && <p className="account-feedback" role="status">正在连接店铺…</p>}
+      {view.kind === "failed" && (
+        <section className="account-panel account-stack">
+          <ErrorMessage error={view.error} />
+          <button type="button" onClick={() => setView(view.retry)}>重试连接</button>
+        </section>
+      )}
+      {view.kind === "public" && (
+        <>
+          {view.notice && <p className="account-feedback" role="status">{view.notice}</p>}
+          <PublicPage api={api} page={page} initialized={view.initialized}
+            onLogin={(identity) => setView({ kind: "private", identity })} onDone={returnToLogin} />
+        </>
+      )}
     </main>
   );
 }

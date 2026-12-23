@@ -70,3 +70,16 @@ $driver = @($py, '-X', 'utf8', '-B', '-m', 'scripts.testing.t31_runtime_acceptan
 | `health` | 停止 Worker 后把测试心跳推进至过期，再重启 Worker 验证就绪恢复。分别停止 S3Proxy 和 PostgreSQL，存活持续返回 200，就绪返回带诊断编号的 503，服务日志含同一个编号。 |
 
 进程重启采用 Windows 强制退出。心跳过期以临时数据库中的时间戳推进验证。此套件覆盖 S3 兼容接口和合成供应商，正式 MinIO 策略、站点 TLS、真实登录和费用对账另行验收。
+
+## T-02 账号浏览器联调
+
+先在仓库根目录构建前端。使用上节的 `$py`、`$pg` 和 `$fixture`，将 `$browser` 指向已安装的 Chrome 或 Edge。运行需要 PATH 中的 Node.js 和 OpenSSL。
+
+```powershell
+npm.cmd --prefix frontend ci
+npm.cmd --prefix frontend run build
+$browser = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
+& $py -X utf8 -B $fixture --pg-bin $pg -- $py -X utf8 -B -m scripts.testing.account_browser_smoke --browser $browser
+```
+
+脚本在临时数据库应用迁移，由 TestClient 检查站点入口和静态资源，再启动只监听回环地址的 HTTPS 应用。浏览器通过构建后的页面执行账号操作并核对实际 HTTP 状态、写入正文、Cookie、待办归属及会话撤销后的页面跳转。

@@ -1,4 +1,4 @@
-import type { Accounts } from "./api";
+import { accountError, type Accounts, type Session } from "./api";
 import { ActionForm, confirmedPassword, IdentityFields, NewPasswordFields, TextField, value } from "./components";
 
 const pages = {
@@ -12,7 +12,7 @@ export function PublicPage({ api, page, initialized, onLogin, onDone }: {
   api: Accounts;
   page: string;
   initialized: boolean;
-  onLogin(): Promise<void>;
+  onLogin(identity: Session): void;
   onDone(message: string): void;
 }) {
   const mode = !initialized ? "setup" : page === "accept" || page === "reset" ? page : "login";
@@ -20,28 +20,31 @@ export function PublicPage({ api, page, initialized, onLogin, onDone }: {
 
   async function submit(data: FormData) {
     if (mode === "login") {
-      await api.login(value(data, "username").trim(), value(data, "password"));
-      await onLogin();
+      onLogin(await api.login(value(data, "username").trim(), value(data, "password")));
       return;
     }
     const password = confirmedPassword(data);
     if (mode === "setup") {
-      await api.setup({
-        setup_code: value(data, "setup_code").trim(),
-        store_name: value(data, "store_name").trim(),
-        username: value(data, "username").trim(),
-        display_name: value(data, "display_name").trim(),
-        password,
-      });
+      try {
+        await api.setup({
+          setup_code: value(data, "setup_code").trim(),
+          store_name: value(data, "store_name").trim(),
+          username: value(data, "username").trim(),
+          display_name: value(data, "display_name").trim(),
+          password,
+        });
+      } catch (failure) {
+        if (accountError(failure).code !== "already_initialized") throw failure;
+        onDone("店铺已初始化，请登录。");
+        return;
+      }
       onDone("店铺已创建，请使用负责人账号登录。");
     } else if (mode === "accept") {
       await api.acceptInvitation(value(data, "token").trim(), password);
       onDone("账号已激活，请使用负责人提供的登录名和新密码登录。");
     } else {
-      const result = await api.resetPassword(value(data, "token").trim(), password);
-      onDone(result.reset_token
-        ? `密码已重置。负责人重置凭证（仅本次显示）${result.reset_token}`
-        : "密码已重置，旧会话已退出。请使用新密码登录。");
+      await api.resetPassword(value(data, "token").trim(), password);
+      onDone("密码已重置，旧会话已退出。请使用新密码登录。");
     }
   }
 
