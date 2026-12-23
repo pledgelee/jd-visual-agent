@@ -1,6 +1,7 @@
 """Exercise the built account page and session flow under a local fixture."""
 
 import os
+import re
 import secrets
 from pathlib import Path
 from unittest.mock import patch
@@ -29,10 +30,9 @@ def main():
     assert web_root.is_dir() and "/app/assets/" in page
     assert (web_root.parent / "generation.html").is_file()
 
-    with patch.dict(os.environ, config):
-        from backend.store import Store
-        with Store().database() as connection, connection.cursor() as cursor:
-            migrate(cursor)
+    from backend.store import Store
+    with patch.dict(os.environ, config), Store().database() as connection, connection.cursor() as cursor:
+        migrate(cursor)
     with patch.dict(os.environ, config), TestClient(
         create_app(), base_url=origin, headers={"Origin": origin},
     ) as client:
@@ -64,6 +64,4 @@ def main():
 
 
 if __name__ == "__main__":
-    import re
-
     main()
