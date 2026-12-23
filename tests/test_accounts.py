@@ -122,6 +122,110 @@ class Accounts(unittest.TestCase):
         self.assertEqual(result.status_code, 403)
         self.assertIn("付费", result.json()["detail"])
 
+    def invite(self, owner, username, display_name="运营"):
+        token = secrets.token_hex(32)
+        result = owner.post("/api/members", json={"username": username, "display_name": display_name, "token": token})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertNotIn(token, result.text)
+        return result.json()["member"]["id"], token
+
+    def activate(self, token, password="member-password"):
+        client = self.client()
+        result = client.post("/api/invitations/accept", json={"token": token, "password": password})
+        self.assertEqual(result.status_code, 200, result.text)
+        return client
+
+    def reauth(self, client, password=PASSWORD):
+        result = client.post("/api/auth/reauthenticate", json={"password": password})
+        self.assertEqual(result.status_code, 200, result.text)
+
+    def test_invitation_is_hashed_one_time_casefolded_and_replay_is_audited(self):
+        owner = self.owner()
+        member_id, token = self.invite(owner, "Bob")
+        rows = self.query("SELECT token_hash,expires_at FROM invitations WHERE user_id=%s", member_id)
+        self.assertEqual(len(rows), 1)
+        self.assertNotEqual(rows[0][0].hex(), token)
+        self.assertNotIn(token, str(self.query("SELECT * FROM audit_events")))
+        member = self.activate(token)
+        identity = self.login(member, " BOB ", "member-password").json()
+        self.assertEqual(identity["user"]["id"], member_id)
+        replay = self.client().post("/api/invitations/accept", json={"token": token, "password": "another-password"})
+        self.assertEqual(replay.status_code, 410)
+        row = self.query("SELECT action,result FROM audit_events WHERE action='account_activated' ORDER BY id")
+        self.assertEqual(row, [("account_activated", "succeeded"), ("account_activated", "denied")])
+
+    def test_reset_revokes_sessions_and_failed_login_is_rate_limited(self):
+        owner = self.owner()
+        member_id, token = self.invite(owner, "bob")
+        member = self.activate(token)
+        self.login(member, "bob", "member-password")
+        reset_token = secrets.token_hex(32)
+        reset = owner.post(f"/api/members/{member_id}/reset-password",
+                           json={"expected_version": 2, "token": reset_token})
+        self.assertEqual(reset.status_code, 200, reset.text)
+        self.assertNotIn(reset_token, reset.text)
+        live_sessions = self.query("SELECT id,revoked_at FROM sessions WHERE user_id=%s", member_id)
+        self.assertTrue(live_sessions and all(row[1] is None for row in live_sessions), live_sessions)
+        self.assertEqual(member.get("/api/auth/session").status_code, 200)
+        first = self.client().post("/api/auth/reset-password",
+                                   json={"token": reset_token, "password": "new-member-password"})
+        self.assertEqual(first.status_code, 200, first.text)
+        live_sessions = self.query("SELECT id,revoked_at FROM sessions WHERE user_id=%s", member_id)
+        self.assertTrue(live_sessions and all(row[1] is not None for row in live_sessions), live_sessions)
+        self.assertIsNotNone(self.query("SELECT used_at FROM password_reset_tokens WHERE user_id=%s", member_id)[0][0])
+        self.assertEqual(member.get("/api/auth/session").status_code, 401)
+        replay = self.client().post("/api/auth/reset-password",
+                                    json={"token": reset_token, "password": "new-member-password"})
+        self.assertEqual(replay.status_code, 410)
+        authenticated = self.client()
+        self.assertEqual(self.login(authenticated, "bob", "new-member-password").status_code, 200)
+        login = self.client()
+        for _ in range(5):
+            response = login.post("/api/auth/login", json={"username": "bob", "password": "wrong-password"})
+            self.assertEqual(response.status_code, 401)
+        response = login.post("/api/auth/login", json={"username": "bob", "password": "new-member-password"})
+        self.assertEqual(response.status_code, 429)
+        self.assertNotIn("bob", str(self.query("SELECT * FROM login_attempts")))
+
+    def test_reauthentication_guards_disable_reassignment_and_atomic_owner_transfer(self):
+        owner = self.owner()
+        first_id, first_token = self.invite(owner, "first")
+        second_id, second_token = self.invite(owner, "second")
+        first_client = self.activate(first_token)
+        self.login(first_client, "first", "member-password")
+        second_client = self.activate(second_token)
+        self.login(second_client, "second", "member-password")
+        self.query("""INSERT INTO account_assignments(store_id,user_id,kind,target_id)
+            SELECT store_id,id,'todo',gen_random_uuid() FROM users WHERE id=%s""", first_id)
+        self.query("""UPDATE sessions SET verified_at=now()-interval '16 minutes' WHERE user_id=%s
+            AND revoked_at IS NULL""", owner.get("/api/auth/session").json()["user"]["id"])
+        denied = owner.post(f"/api/members/{first_id}/disable", json={"expected_version": 2})
+        self.assertEqual(denied.status_code, 403)
+        self.reauth(owner)
+        blocked = owner.post(f"/api/members/{first_id}/disable", json={"expected_version": 2})
+        self.assertEqual(blocked.status_code, 409)
+        self.assertEqual(len(owner.get(f"/api/members/{first_id}/impact").json()["assignments"]), 1)
+        moved = owner.post(f"/api/members/{first_id}/reassign",
+                           json={"expected_version": 2, "target_id": second_id})
+        self.assertEqual(moved.status_code, 200, moved.text)
+        disabled = owner.post(f"/api/members/{first_id}/disable", json={"expected_version": 3})
+        self.assertEqual(disabled.status_code, 200, disabled.text)
+        self.assertEqual(first_client.get("/api/auth/session").status_code, 401)
+        current_owner_id = owner.get("/api/auth/session").json()["user"]["id"]
+        self.reauth(owner)
+        requested = owner.post("/api/owner-transfers", json={"target_id": second_id, "expected_version": 2})
+        self.assertEqual(requested.status_code, 200, requested.text)
+        transfer_id = requested.json()["transfer"]["id"]
+        conflict = owner.post("/api/owner-transfers", json={"target_id": first_id, "expected_version": 4})
+        self.assertEqual(conflict.status_code, 409)
+        self.reauth(second_client, "member-password")
+        accepted = second_client.post(f"/api/owner-transfers/{transfer_id}/accept", json={})
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        roles = self.query("SELECT username,role FROM users ORDER BY username")
+        self.assertEqual(dict(roles)["second"], "owner")
+        self.assertEqual(dict(roles)["Alice"], "operator")
+        self.assertEqual(owner.get("/api/auth/session").status_code, 401)
+
     def test_only_one_concurrent_setup_creates_an_active_owner(self):
         clients = [self.client(), self.client()]
         with ThreadPoolExecutor(2) as workers:

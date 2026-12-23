@@ -132,7 +132,8 @@ def create_app() -> FastAPI:
     @app.middleware("http")
     async def local_access(request: Request, call_next):
         request_id = diagnostic_id(request)
-        account_endpoint = request.url.path == "/api/setup" or request.url.path.startswith("/api/auth/")
+        account_endpoint = (request.url.path == "/api/setup" or request.url.path.startswith("/api/auth/")
+                            or request.url.path.startswith("/api/invitations/"))
         account_write = account_endpoint and request.method not in ("GET", "HEAD", "OPTIONS")
         origin = request.headers.get("origin")
         own_origin = public_origin or str(request.base_url).rstrip("/")
