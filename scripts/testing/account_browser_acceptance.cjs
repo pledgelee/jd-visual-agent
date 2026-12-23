@@ -219,7 +219,7 @@ async function scenario(browser) {
   await login(operator, "operator", resetPassword, "operator");
 
   await get(owner, "/api/members", () => button(owner, "刷新账号状态").click());
-  const assignment = execFileSync(python, ["-B", "-m", "scripts.testing.account_browser_smoke", "--seed-member", first.member.id],
+  const assignment = execFileSync(python, ["-B", "-m", "scripts.testing.account_browser_acceptance", "--seed-member", first.member.id],
     { encoding: "utf8" }).trim();
   const impact = await get(owner, memberPath + "/impact", () => button(operatorRow, "停用").click());
   assert.deepEqual(impact.body.assignments, [{ id: assignment, kind: "todo" }]);

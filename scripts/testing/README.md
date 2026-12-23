@@ -79,7 +79,7 @@ $driver = @($py, '-X', 'utf8', '-B', '-m', 'scripts.testing.t31_runtime_acceptan
 npm.cmd --prefix frontend ci
 npm.cmd --prefix frontend run build
 $browser = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
-& $py -X utf8 -B $fixture --pg-bin $pg -- $py -X utf8 -B -m scripts.testing.account_browser_smoke --browser $browser
+& $py -X utf8 -B $fixture --pg-bin $pg -- $py -X utf8 -B -m scripts.testing.account_browser_acceptance --browser $browser
 ```
 
 脚本在临时数据库应用迁移，由 TestClient 检查站点入口和静态资源，再启动只监听回环地址的 HTTPS 应用。浏览器通过构建后的页面执行账号操作并核对实际 HTTP 状态、写入正文、Cookie、待办归属及会话撤销后的页面跳转。
