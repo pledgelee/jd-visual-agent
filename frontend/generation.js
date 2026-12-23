@@ -13,6 +13,7 @@ let lastJobs = '';
 let jobsRequest;
 const retryStorage = 'jd-generation-retries';
 let retryKeys = new Map();
+let formFingerprint;
 let legacyRetry;
 try {
   retryKeys = new Map(JSON.parse(sessionStorage.getItem(retryStorage)) || []);
@@ -26,7 +27,7 @@ const denialMessages = {
   project_membership_required: '当前账号无权访问此项目。',
   role_not_allowed: '当前账号无权执行此操作。',
 };
-const authorizationStatuses = {approved: '可用', revoked: '已撤回', expired: '已到期', exhausted: '额度已用完'};
+const authorizationStatuses = {approved: '可用', revoked: '已撤回', expired: '已到期', exhausted: '额度已用完', invalid: '范围无效'};
 
 function notify(message, error = false) {
   elements.notice.textContent = message;
@@ -158,7 +159,8 @@ function renderAuthorization(scope) {
   if (grant) {
     renderDetails(elements.authorizationSummary, [
       ...describeScope(grant), ...describeReference({...grant, ...grant.scope}),
-      ['单次张数', grant.scope.count ?? '按剩余额度'], ['调用上限', grant.max_calls], ['已调用', grant.used_calls],
+      ['单次张数', grant.status === 'invalid' ? '不可用' : grant.scope.count ?? '按剩余额度'],
+      ['调用上限', grant.max_calls], ['已调用', grant.used_calls],
       ['图片上限', grant.max_images], ['已用张数', grant.used_images],
       ['到期时间', new Date(grant.expires_at).toLocaleString('zh-CN', {timeZoneName: 'short'})],
       ['状态', authorizationStatuses[grantStatus(grant)] || '不可用'], ['授权编号', grant.id],
@@ -182,6 +184,7 @@ function updateControls() {
   const model = currentModel();
   const scope = generationScope();
   const authorizationDenial = renderAuthorization(scope);
+  const replay = retryKeys.has(requestFingerprint(jobPayload(scope)).value);
   const uploadAllowed = projectAllows('asset.upload');
   elements.referenceArea.hidden = scope.operation !== 'edit';
   elements.referenceFile.disabled = !uploadAllowed || uploading || submitting;
@@ -192,14 +195,16 @@ function updateControls() {
   if (!projectAllows('job.create')) message = projectDenial('job.create', '当前项目不允许提交任务。');
   else if (!model) message = '请选择可用的服务商和模型。';
   else if (scope.operation === 'edit' && !scope.reference_asset_id) message = '请先上传或选择一张参考图。';
-  else message = authorizationDenial;
+  else if (!replay) message = authorizationDenial;
   elements.submit.disabled = Boolean(message) || submitting || uploading || granting;
   elements.newTask.disabled = submitting || uploading;
   elements.billing.hidden = !model || (!localWorkbench && !requiresAuthorization());
   elements.billing.textContent = localWorkbench
     ? '提交会调用所选模型并产生供应商费用。实际费用以供应商使用记录为准。'
     : '正式提交会调用所选模型并产生供应商费用。实际费用以供应商使用记录为准。';
-  elements.submitHint.textContent = message || '重复提交同一份请求会返回原任务，另一次生成可点击“新建任务”。';
+  elements.submitHint.textContent = message || (authorizationDenial && replay
+    ? '可再次提交同一请求编号以查找原任务。新请求需要可用授权。'
+    : '重复提交同一份请求会返回原任务，另一次生成可点击“新建任务”。');
 }
 
 function updateParameters() {
@@ -486,8 +491,21 @@ function jobPayload(scope = generationScope()) {
   return payload;
 }
 
-async function requestFingerprint(payload) {
-  const bytes = new TextEncoder().encode(JSON.stringify([sessionToken, payload]));
+function requestFingerprint(payload) {
+  const input = JSON.stringify([sessionToken, payload]);
+  if (formFingerprint?.input !== input) {
+    const fingerprint = {input, pending: hashRequest(input)};
+    formFingerprint = fingerprint;
+    void fingerprint.pending.then(value => {
+      fingerprint.value = value;
+      if (formFingerprint === fingerprint) updateControls();
+    });
+  }
+  return formFingerprint;
+}
+
+async function hashRequest(input) {
+  const bytes = new TextEncoder().encode(input);
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }
@@ -567,30 +585,45 @@ elements.generationForm.onsubmit = async event => {
   updateControls();
   if (elements.submit.disabled) return;
   const context = selection;
-  const scope = generationScope();
-  const payload = jobPayload(scope);
+  const payload = jobPayload();
   if (!payload.prompt) return notify('请填写生成要求。', true);
   submitting = true;
   updateControls();
   try {
-    const fingerprint = await requestFingerprint(payload);
-    if (payload.authorization_id) {
+    const fingerprint = await requestFingerprint(payload).pending;
+    const previousKey = retryKeys.get(fingerprint) || (sameLegacyRequest(payload) ? legacyRetry.key : undefined);
+    if (!previousKey && requiresAuthorization()) {
       await loadAuthorizations(context);
       if (selection !== context) return;
-      const message = context.authorizationError || grantDenial(selectedGrant(context, payload.authorization_id), scope);
+      const message = context.authorizationError || grantDenial(selectedGrant(context, payload.authorization_id), payload);
       if (message) return notify(message, true);
     }
     if (selection !== context || JSON.stringify(jobPayload()) !== JSON.stringify(payload)) return;
-    const key = retryKeys.get(fingerprint) || (sameLegacyRequest(payload) ? legacyRetry.key : crypto.randomUUID());
+    const key = previousKey || crypto.randomUUID();
     retryKeys.set(fingerprint, key);
     saveRetryKeys();
     if (sameLegacyRequest(payload)) clearLegacyRetry();
-    const result = await api('/api/jobs', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({...payload, idempotency_key: key})});
+    let result;
+    try {
+      result = await api('/api/jobs', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({...payload, idempotency_key: key})});
+    } catch (error) {
+      if ([400, 401, 403, 404, 409, 413, 415, 422].includes(error.status)) {
+        // A refusal on replay does not establish what happened to an earlier submission.
+        if (!previousKey) {
+          retryKeys.delete(fingerprint);
+          saveRetryKeys();
+        }
+        if (selection === context) notify(error.message, true);
+      } else if (selection === context) {
+        notify('提交结果未确认。请再次提交同一请求编号以查找原任务。', true);
+      }
+      return;
+    }
     if (selection !== context) return;
     notify(result.created ? '生成任务已提交，可在右侧查看原任务进度。' : '这份请求已提交，已返回原任务。另一次生成请点击“新建任务”。');
-    await loadJobs();
-  } catch (error) {
-    if (selection === context) notify(error.message + '。若连接中断，可再次提交同一请求编号以查找原任务。', true);
+    await loadJobs().catch(() => {
+      if (selection === context) notify('任务已确认，暂时无法刷新任务列表。', true);
+    });
   } finally {
     submitting = false;
     updateControls();
@@ -625,15 +658,17 @@ elements.model.onchange = updateParameters;
 for (const field of ['operation', 'size', 'quality', 'count', 'authorization']) {
   elements[field].onchange = updateControls;
 }
+elements.prompt.oninput = updateControls;
 elements.clearReference.onclick = () => setReference(null);
 elements.refreshModels.onclick = () => loadModels(true).catch(error => notify(error.message, true));
 elements.newTask.onclick = async () => {
   if (!sessionToken) return;
   const payload = jobPayload();
-  const fingerprint = await requestFingerprint(payload);
+  const fingerprint = await requestFingerprint(payload).pending;
   retryKeys.delete(fingerprint);
   saveRetryKeys();
   if (sameLegacyRequest(payload)) clearLegacyRetry();
+  updateControls();
   notify('已创建新的请求编号，可以提交另一份生成任务。');
   elements.prompt.focus();
 };

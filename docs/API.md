@@ -238,7 +238,7 @@
 | `DELETE /api/projects/{id}/members/{user_id}` | 负责人 | `{removed:true}`，即时撤销后续对象访问 | 403/404 |
 | `POST /api/projects/{id}/approvals` | `operator_review` 只能 `decision=pending`。`owner_adoption` 必须引用同项目、同目标和同版本的运营初审 | 单独的 `approval` 行和 allowlisted 审计。采纳源记录一次性锁定 | 403/409 |
 | `GET /api/projects/{id}/approvals` | 项目成员或负责人 | 当前项目审批记录和 `allowed_actions` | 403 |
-| `POST /api/projects/{id}/authorizations` | 负责人提交 `provider_id`、`model`、`modality`、`operation`、`size`、`quality`、`max_calls`、`max_images`、未来 `expires_at`。编辑授权在 `scope.reference_asset_id` 指定批准的参考图。`scope.count` 可冻结每次调用的张数。 | 负责人批准的冻结授权 ID、额度和有效期 | 403/422 |
+| `POST /api/projects/{id}/authorizations` | 负责人提交 `provider_id`、`model`、`modality`、`operation`、`size`、`quality`、`max_calls`、`max_images`、未来 `expires_at`。编辑须在 `scope.reference_asset_id` 指定同项目参考图，文字生图须省略该字段。可选的 `scope.count` 是 1 至 4 的 JSON 整数，且须在图片总额度内。两个字段都不接受空值，`scope` 拒绝未知字段。 | 负责人批准的冻结授权 ID、额度、有效期及规范化的 `scope` | 403/404/422 |
 | `GET /api/projects/{id}/authorizations` | 当前店铺负责人或该项目的 active 运营成员 | `{authorizations, allowed_actions}`，按批准时间倒序返回指定店铺和项目的授权 | 401 未登录，403 运营缺少有效项目成员身份或本机模式，404 负责人请求的项目不存在或不在当前店铺 |
 | `POST /api/projects/{id}/authorizations/{authorization_id}/revoke` | 负责人 | `status=revoked`，写授权撤回审计 | 403/404 |
 | `GET /api/models` | 任一 active 店铺会话 | 模型目录附带 `allowed_actions` 和安全 `denial_reasons` | 401 |
@@ -247,9 +247,9 @@
 | `POST /api/jobs/{id}/cancel`、`POST /api/jobs/{id}/recover` | 当前项目成员或负责人 | 取消或原响应恢复 | 403/409 |
 | `POST /api/assets?project_id={id}`、`GET /api/assets/{id}` | 上传、读取和 `download=true` 均检查项目对象范围 | 私有对象只返回受保护入口 | 401/403/404 |
 
-授权列表的 `allowed_actions` 对负责人为 `["authorization.read", "approval.budget"]`，对 active 项目运营为 `["authorization.read"]`。`authorizations` 每项返回 UUID 字符串 `id`、`project_id`，字符串 `provider_id`、`model`、`modality`、`operation`、`size`、`quality`，整数 `max_calls`、`used_calls`、`max_images`、`used_images`，带时区的 ISO 8601 `expires_at`，以及 `status` 和 `scope`。`status` 为 `approved`、`revoked`、`expired` 或 `exhausted`。后两种在读取时根据有效期及剩余额度计算。`scope` 仅返回有效的可选字段 `count`（整数）与 `reference_asset_id`（UUID 字符串）。可见项目没有授权时返回空数组。
+授权列表的 `allowed_actions` 对负责人为 `["authorization.read", "approval.budget"]`，对 active 项目运营为 `["authorization.read"]`。`authorizations` 每项返回 UUID 字符串 `id`、`project_id`，字符串 `provider_id`、`model`、`modality`、`operation`、`size`、`quality`，整数 `max_calls`、`used_calls`、`max_images`、`used_images`，带时区的 ISO 8601 `expires_at`，以及 `status` 和 `scope`。`status` 可为 `approved`、`revoked`、`expired`、`exhausted` 或 `invalid`。列表和创建接口返回整数张数和小写连字符 UUID。未填写单次张数时，每次最多 4 张且受剩余图片额度限制。历史范围字段无效或参考图归属无效时，该授权禁止新调用，列表清空其范围并将原 `approved` 状态标为 `invalid`。可见项目没有授权时返回空数组。
 
-正式任务重放须由原请求人提交，且请求人仍能访问原项目。服务端比较归一化后的调用方字段及原任务的项目和授权绑定。同一请求返回原任务当前状态，即使授权后来撤回或用尽。重放无需再次排队或占用额度。复用幂等键但更改提示词、模型、项目、授权等字段时返回 409，响应不包含原任务。
+正式任务重放须由原请求人提交，且请求人仍能访问原项目。服务端比较归一化后的调用方字段及原任务的项目和授权绑定。同一请求返回原任务当前状态，即使授权后来撤回、到期或用尽。重放无需再次排队或占用额度。复用幂等键但更改提示词、模型、项目、授权等字段时返回 409，响应不包含原任务。工作台对同会话中已经提交的相同请求沿用原编号，以便在连接中断或网关错误后核对结果。初次提交明确拒绝后清除编号，后续重放被拒绝时保留先前提交的编号。点击“新建任务”或更改参数后提交须通过当前授权检查。
 
 已登录的请求人在可访问项目提交新任务时，缺少授权、授权失效、范围不匹配或额度不足会返回 403。项目审计写入一条 `permission_denied`，使用 `authorization_invalid` 错误码及与响应 `X-Request-ID` 相同的服务端编号。运营因缺少有效项目成员身份而被拒绝读取授权列表时记录 `project_access_denied`。运营尝试创建或撤回授权时返回 403 并记录 `access_denied`。拒绝审计仅记录店铺、请求人、同店项目和允许的事件字段。
 

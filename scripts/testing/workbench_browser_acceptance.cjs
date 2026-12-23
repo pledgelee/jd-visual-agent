@@ -116,6 +116,54 @@ async function capture(page, name) {
   if (evidence) await page.screenshot({ path: join(evidence, name + ".png"), fullPage: true });
 }
 
+async function interruptedSubmission(page, clientStatus) {
+  let accepted;
+  const path = origin + "/api/jobs";
+  const handler = async route => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const response = await route.fetch();
+    assert.equal(response.status(), 202, await response.text());
+    accepted = { request: route.request().postDataJSON(), body: await response.json() };
+    if (clientStatus) await route.fulfill({ status: clientStatus, json: { detail: "合成网关故障" } });
+    else await route.abort();
+  };
+  await page.route(path, handler);
+  try {
+    await button(page, "提交生成任务").click();
+    await page.locator("#notice").filter({ hasText: "提交结果未确认。请再次提交同一请求编号" }).waitFor();
+  } finally {
+    await page.unroute(path, handler);
+  }
+  assert.equal(accepted.body.created, true);
+  return accepted;
+}
+
+async function replaySubmission(page, original) {
+  const replay = await mutation(page, "/api/jobs", () => button(page, "提交生成任务").click(), 202);
+  const repeated = await replay.json();
+  assert.deepEqual(replay.request().postDataJSON(), original.request);
+  assert.equal(repeated.created, false);
+  assert.equal(repeated.job.id, original.body.job.id);
+  await page.locator("#notice").filter({ hasText: "已返回原任务" }).waitFor();
+  return repeated.job.id;
+}
+
+async function rejectedSubmission(page) {
+  const path = origin + "/api/jobs";
+  const reject = route => route.request().method() === "POST"
+    ? route.fulfill({ status: 403, json: { detail: "合成提交拒绝" } }) : route.fallback();
+  await page.route(path, reject);
+  try {
+    const response = await mutation(page, "/api/jobs", () => button(page, "提交生成任务").click(), 403);
+    const notice = page.locator("#notice").filter({ hasText: "合成提交拒绝" });
+    await notice.waitFor();
+    assert.equal(await notice.textContent(), "合成提交拒绝");
+    return response.request().postDataJSON();
+  } finally {
+    await page.unroute(path, reject);
+  }
+}
+
 async function scenario(browser) {
   const pageErrors = [];
   async function newAccountPage(viewport) {
@@ -200,33 +248,15 @@ async function scenario(browser) {
     idempotency_key: randomUUID(),
   });
 
-  // Commit the first request on the server but drop its response to exercise the browser's retry key.
-  let first;
-  const loseFirstResponse = async route => {
-    if (route.request().method() !== "POST") return route.fallback();
-    const response = await route.fetch();
-    assert.equal(response.status(), 202);
-    first = { request: route.request().postDataJSON(), body: await response.json() };
-    await route.abort();
-  };
-  await operator.route(origin + "/api/jobs", loseFirstResponse);
-  await button(operator, "提交生成任务").click();
-  await operator.locator("#notice").filter({ hasText: "再次提交同一请求编号" }).waitFor();
-  await operator.unroute(origin + "/api/jobs", loseFirstResponse);
-  assert.equal(first.body.created, true);
+  const first = await interruptedSubmission(operator);
   assert.equal(first.request.project_id, joined);
   assert.equal(first.request.reference_asset_id, referenceId);
   assert.equal(first.request.authorization_id, undefined);
-  const retry = await mutation(operator, "/api/jobs", () => button(operator, "提交生成任务").click(), 202);
-  const repeated = await retry.json();
-  assert.deepEqual(retry.request().postDataJSON(), first.request);
-  assert.equal(repeated.created, false);
-  assert.equal(repeated.job.id, first.body.job.id);
-  await operator.locator("#notice").filter({ hasText: "已返回原任务" }).waitFor();
-  const operatorDownload = await completed(operator, repeated.job.id);
+  const editJobId = await replaySubmission(operator, first);
+  const operatorDownload = await completed(operator, editJobId);
   assert.equal(operator.viewportSize().width, 375);
   assert.equal((await operator.request.get(referenceUrl.href)).status(), 200, "joined operator can read the uploaded reference");
-  await direct(operator, "GET", "/api/jobs/" + repeated.job.id, 200);
+  await direct(operator, "GET", "/api/jobs/" + editJobId, 200);
   await checkDownload(operator, operatorDownload);
   await operator.locator("#referenceImage").evaluate(image => image.decode());
   await capture(operator, "operator-edit-and-replay");
@@ -235,7 +265,7 @@ async function scenario(browser) {
   await field(owner, "选择项目").selectOption(joined);
   await field(owner, "质量").selectOption(formalPayload.quality);
   await field(owner, "张数").selectOption(String(formalPayload.count));
-  const { authorization: approved, sent: approvalRequest } = await grant(owner, joined, 3, 4);
+  const { authorization: approved, sent: approvalRequest } = await grant(owner, joined, 1, 2);
   const listing = await direct(owner, "GET", path, 200);
   assert.deepEqual(listing.allowed_actions, ["authorization.read", "approval.budget"]);
   assert.deepEqual(listing.authorizations.map(grant => grant.id), [approved.id]);
@@ -255,6 +285,7 @@ async function scenario(browser) {
   assert.equal(await ownerGrants.inputValue(), "");
   assert.equal(await field(owner, "参考图").inputValue(), "");
   await field(owner, "生成方式").selectOption("generate");
+  const { authorization: laterRevoked } = await grant(owner, joined, 2, 4);
   const { authorization: revoked } = await grant(owner, joined, 2, 2);
   const { authorization: expired } = await grant(owner, joined, 2, 2);
   assert.equal((await direct(owner, "POST", path + "/" + revoked.id + "/revoke", 200)).status, "revoked");
@@ -272,7 +303,7 @@ async function scenario(browser) {
   const operatorListing = await direct(operator, "GET", path, 200);
   assert.deepEqual(operatorListing.allowed_actions, ["authorization.read"]);
   assert.deepEqual(Object.fromEntries(operatorListing.authorizations.map(grant => [grant.id, grant.status])), {
-    [approved.id]: "approved", [revoked.id]: "revoked", [expired.id]: "expired",
+    [approved.id]: "approved", [laterRevoked.id]: "approved", [revoked.id]: "revoked", [expired.id]: "expired",
   });
   assert(operatorListing.authorizations.every(grant => grant.project_id === joined));
   await direct(operator, "GET", `/api/projects/${other}/authorizations`, 403);
@@ -313,26 +344,46 @@ async function scenario(browser) {
   });
   await field(operator, "尺寸").selectOption(formalPayload.size);
   await capture(operator, "approved-scope");
-  const submitJob = () => mutation(operator, "/api/jobs", () => button(operator, "提交生成任务").click(), 202);
-  const submitted = await submitJob();
-  const { idempotency_key, ...sent } = submitted.request().postDataJSON();
+  const submitted = await interruptedSubmission(operator);
+  const { idempotency_key, ...sent } = submitted.request;
   assert.match(idempotency_key, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
   assert.deepEqual(sent, { ...formalPayload, authorization_id: approved.id });
-  const submittedJob = await submitted.json();
-  assert.equal(submittedJob.created, true);
-  const formalDownload = await completed(operator, submittedJob.job.id);
+  const formalDownload = await completed(operator, submitted.body.job.id);
   await checkDownload(operator, formalDownload);
-  const replay = await submitJob();
-  assert.deepEqual(replay.request().postDataJSON(), { ...sent, idempotency_key });
-  const replayBody = await replay.json();
-  assert.equal(replayBody.created, false);
-  assert.equal(replayBody.job.id, submittedJob.job.id);
-  await operator.locator("#notice").filter({ hasText: "已返回原任务" }).waitFor();
-  await capture(operator, "operator-formal-job");
+
+  const submitHint = operator.locator("#submitHint");
+  const prompt = field(operator, "画面要求");
+  await summary.getByText("额度已用完", { exact: true }).waitFor();
+  await submitHint.filter({ hasText: "再次提交同一请求编号" }).waitFor();
+  await capture(operator, "exhausted-authorization-replay");
+  await prompt.fill("更改提示词后属于新请求");
+  await assertBlocked(operator, "额度已用完");
+  await prompt.fill(formalPayload.prompt);
+  assert.deepEqual(await rejectedSubmission(operator), submitted.request);
+  await replaySubmission(operator, submitted);
+  await direct(operator, "POST", "/api/jobs", 403, { ...sent, idempotency_key: randomUUID() });
+
+  await grants.selectOption(laterRevoked.id);
+  const rejected = await rejectedSubmission(operator);
+
+  const pending = await interruptedSubmission(operator, 503);
+  assert.notEqual(pending.request.idempotency_key, rejected.idempotency_key);
+  assert.deepEqual(pending.request, { ...sent, authorization_id: laterRevoked.id, idempotency_key: pending.request.idempotency_key });
+  await completed(operator, pending.body.job.id);
+  await login(owner, "owner", ownerPassword, "owner");
+  const revokedResult = await direct(owner, "POST", path + "/" + laterRevoked.id + "/revoke", 200);
+  assert.equal(revokedResult.status, "revoked");
+  await summary.getByText("已撤回", { exact: true }).waitFor();
+  await submitHint.filter({ hasText: "再次提交同一请求编号" }).waitFor();
+  await capture(operator, "revoked-authorization-replay");
+  await replaySubmission(operator, pending);
+  await direct(operator, "POST", "/api/jobs", 403, { ...pending.request, idempotency_key: randomUUID() });
+  await button(operator, "新建任务").click();
+  await assertBlocked(operator, "已撤回");
 
   assert.deepEqual(await operator.evaluate(() => Object.keys(localStorage)), []);
   assert.deepEqual(pageErrors, []);
-  console.log("Edge operator: project grants only, owner-only create and revoke, invalid grants blocked, exact formal request and replay after owner logout.");
+  console.log("Edge operator: initial denial clears the key; a refused replay retains it. Lost and 503 responses replayed exact formal jobs after exhaustion and revocation. New requests were blocked.");
 }
 
 (async () => {

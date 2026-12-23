@@ -8,6 +8,46 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+
+
+MAX_GENERATION_COUNT = 4
+
+
+class ExecutionScope(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    count: int | None = Field(default=None, strict=True, ge=1, le=MAX_GENERATION_COUNT)
+    reference_asset_id: UUID | None = None
+
+    @field_validator("count", mode="before")
+    @classmethod
+    def count_if_supplied(cls, value):
+        if value is None:
+            raise ValueError("count must be an integer")
+        return value
+
+    @field_validator("reference_asset_id", mode="before")
+    @classmethod
+    def reference_if_supplied(cls, value):
+        if isinstance(value, str):
+            reference = UUID(value)
+            if str(reference) == value.lower():
+                return reference
+        raise ValueError("reference_asset_id must be a UUID string")
+
+    def valid_for(self, operation: str, max_images: int) -> bool:
+        return ((operation == "edit") == (self.reference_asset_id is not None)
+                and (self.count is None or self.count <= max_images))
+
+    @classmethod
+    def from_authorization(cls, authorization: dict):
+        try:
+            scope = cls.model_validate(authorization["scope"])
+        except ValidationError:
+            return None
+        return scope if scope.valid_for(authorization["operation"], authorization["max_images"]) else None
+
 
 def reference_in_project(asset: dict, project_id: str | UUID) -> bool:
     asset_project = asset.get("project_id_uuid")
@@ -21,16 +61,13 @@ def matches_execution_scope(authorization: dict, project_id: str | UUID | None, 
     if any(authorization[field] != request.get(field) for field in fields):
         return False
     count = request.get("count")
-    if type(count) is not int or not 1 <= count <= min(4, authorization["max_images"]):
+    if type(count) is not int or not 1 <= count <= min(MAX_GENERATION_COUNT, authorization["max_images"]):
         return False
-    approved_count = authorization["scope"].get("count", count)
-    if type(approved_count) is not int or approved_count != count:
+    scope = ExecutionScope.from_authorization(authorization)
+    if scope is None or (scope.count is not None and scope.count != count):
         return False
-    reference = request.get("reference_asset_id")
-    approved_reference = authorization["scope"].get("reference_asset_id")
-    if authorization["operation"] == "edit":
-        return bool(reference) and reference == approved_reference
-    return reference is None and approved_reference is None
+    reference = str(scope.reference_asset_id) if scope.reference_asset_id is not None else None
+    return request.get("reference_asset_id") == reference
 
 
 @dataclass(frozen=True)
