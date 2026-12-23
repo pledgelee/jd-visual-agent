@@ -2869,19 +2869,21 @@ tr:last-child td{border-bottom:0}
 <h2 id="chapter-17">17. 历史资料</h2>
 <p>早期需求访谈、六份专题报告及交叉评审可在<a href="https://github.com/pledgelee/jd-visual-agent/blob/6652275fda9385f9bd781241315bcb313c9ddec9/docs/archive/README.md">初始化提交的历史资料索引</a>中查阅。执行规则以第 16 节和<a href="adr/README.md">负责人决策记录</a>为准。</p><h2 id="doc-progress">开发进度</h2>
 <p>2026-12-23 核对 GitHub 时，32 张 V1 工单均开放，已登记 41 条依赖。<a href="https://github.com/pledgelee/jd-visual-agent/issues/1">#1 · T-31</a> 和 <a href="https://github.com/pledgelee/jd-visual-agent/issues/2">#2 · T-26</a> 无前置依赖。当前状态以 <a href="https://github.com/pledgelee/jd-visual-agent/issues">GitHub Issues</a> 为准。工单号与 T 编号、直接依赖的对应关系见<a href="engineering/issues.md">工单索引</a>。</p>
-<p>项目已完成初始化、开发规范定稿、七步原型和本机生图工作台验证。基线的 15 项应用测试和 9 项 Windows 连接工具测试通过。正式部署和三色商品首测仍待验收。</p>
+<p>项目已完成初始化、开发规范定稿、七步原型和本机生图工作台验证。当前本地集成候选覆盖 M0 的 <a href="#t-31">T-31</a>/<a href="#t-26">T-26</a> 和 M1 的 <a href="#t-02">T-02</a>，<a href="#t-03">T-03</a> 项目权限及其后 29 项工单仍待按依赖实现。生产主机、正式 MinIO 策略、协调备份恢复和三色商品首测尚未验收。</p>
 <h3>M0 与 T-02 候选验证</h3>
 <ul>
 <li><a href="#t-31">T-31</a>/<a href="#t-26">T-26</a> 候选包含数据库迁移、独立 Web/Worker、就绪诊断、内部存储路由、任务恢复围栏和受权限控制的事件查询与导出。</li>
 <li><a href="#t-02">T-02</a> 候选包含负责人初始化、密码散列、可撤销会话、CSRF、登录限流、一次性邀请码与重置码、成员停用门禁、待办转交、负责人双人移交及本机恢复程序。</li>
-<li>统一隔离 PostgreSQL 回归 72 项通过。八种独立进程验收覆盖旧结构迁移、Web/Worker 重启、缓存恢复和丢失、异步轮询、未知供应商结果及就绪降级。隔离 `/app` 路由和 HTML 资源 smoke 也通过。可复现命令见<a href="engineering/verification.md">开发与验证</a>及 <a href="../scripts/testing/README.md">scripts/testing</a>。</li>
-<li>正式 MinIO 桶策略、TLS、备份恢复、真实双账号七步操作、费用对账及 <a href="#ac-36">AC-36</a> 实物首测仍需目标环境和后续功能模块验收。<a href="#t-25">T-25</a> 必须把真实工作项写入 account_assignments，才能完整触发成员禁用与负责人移交守卫。</li>
+<li>合并候选的 89 项应用测试在隔离 PostgreSQL 17.12 和 S3Proxy 4.3.0 上通过，9 项 Windows 启动器测试通过。十项补充故障注入覆盖派发 fencing、迟到回执、轮询恢复、S3 资产意图与运行授权；八种独立进程场景覆盖空库/旧库迁移、同步保存恢复、缓存丢失、缓存写入失败、异步轮询、未知结果和依赖健康降级。</li>
+<li>真实账号 Edge HTTPS 验收、受限 PostgreSQL 迁移/运行/恢复角色（空库和旧库）、锁定前端构建与 Nginx 回环代理测试已通过。脚本和逐项复跑命令见<a href="../scripts/testing/README.md">隔离测试说明</a>。文档链接检查计数 32 项工单、195 步、44 个验收场景和 67 个旧工单锚点。</li>
+<li>目标主机持续运行、正式 MinIO 桶策略和 TLS、数据库/公开桶/私有桶/配置/响应缓存协调恢复、真实供应商费用对账、跨项目权限、<a href="#ac-43">AC-43</a> 双设备正式站点验收及 <a href="#ac-36">AC-36</a> 实物首测仍待后续联调或现场验收。</li>
 </ul>
 <h3>M0 隔离验收进展</h3>
 <ul>
-<li><strong><a href="#t-31">T-31</a></strong>　迁移 <code>0001</code> 至 <code>0004</code> 在空库和合成旧库通过。隔离进程联调用真实 PostgreSQL、S3Proxy 和模拟供应商分别重启 Web 与 Worker，验证原任务、远程编号和产物只提交、保存一次。恢复所需缓存丢失时保留待核对，异步任务沿原编号轮询。Web、Worker、存储和数据库故障恢复场景见<a href="../scripts/testing/README.md#t-31-进程联调">本机联调记录</a>。</li>
-<li><strong><a href="#t-26">T-26</a></strong>　事务审计和内部事件查询已实现。隔离数据库验证业务回滚、脱敏、店铺与项目范围、查询筛选及导出重认证守卫。正式账号的查询与导出联动由 <a href="#t-02">T-02</a>、<a href="#t-03">T-03</a> 接入，费用关联和内外文件交付随对应工单验证。</li>
-<li><strong>验收边界</strong>　本轮隔离应用测试 53 项通过。S3Proxy 覆盖签名读写和匿名访问拒绝，正式 MinIO 桶策略、服务器 TLS、实际备份恢复和真实供应商费用仍待现场验收。<a href="#ac-35">AC-35</a> 已覆盖隔离故障降级。<a href="#ac-43">AC-43</a> 的独立进程恢复已验证，双浏览器真实账号场景待账号和权限联调。</li>
+<li><strong><a href="#t-31">T-31</a></strong>　迁移 <code>0001</code> 至 <code>0008</code> 在空库和合成旧库通过。隔离进程联调用真实 PostgreSQL、S3Proxy 和模拟供应商分别重启 Web 与 Worker，验证原任务、远程编号、回执审计和产物恢复。恢复缓存丢失时保留待核对，已知异步编号只轮询原任务，资产意图可重试对账。进程场景见<a href="../scripts/testing/README.md#t-31-进程联调">本机联调记录</a>。</li>
+<li><strong><a href="#t-26">T-26</a></strong>　事务审计、事件筛选、私有导出和内部诊断基础已实现。隔离数据库验证业务回滚、脱敏、店铺与项目范围、查询筛选及导出重认证守卫。<a href="#t-03">T-03</a> 项目权限、<a href="#t-27">T-27</a> 费用账本和 <a href="#t-32">T-32</a> 文件边界到位后还需联调业务事件与收费关联。</li>
+<li><strong><a href="#t-02">T-02</a></strong>　初始化、邀请/重置、登录会话、成员处置、负责人移交和页面入口已通过隔离数据库与 Edge HTTPS 验收。<a href="#t-25">T-25</a> 真实待办登记以及通知、审批、交接功能到位后再完成 <a href="#ac-44">AC-44</a> 跨模块场景。</li>
+<li><strong>验收边界</strong>　上述证据均来自本机隔离数据库、S3Proxy、合成供应商和临时证书。正式 MinIO 桶策略、目标服务器 TLS、持续运行与实际协调备份恢复仍待现场验证，真实付费供应商未用于回归。</li>
 </ul>
 
 <h2 id="current">2.2 当前实现与复用</h2>
@@ -2897,7 +2899,7 @@ tr:last-child td{border-bottom:0}
 <tr>
 <td>七步页面、我的任务</td>
 <td>HTML 原型，数据和审批主要在浏览器模拟</td>
-<td>用真实项目、用户、待办、审批和产物替换模拟数据</td>
+<td><a href="#t-01">T-01</a>、<a href="#t-06">T-06</a>、<a href="#t-25">T-25</a> 建成真实项目、SKU 与待办后接入</td>
 </tr>
 <tr>
 <td>生图工作台</td>
@@ -2911,13 +2913,13 @@ tr:last-child td{border-bottom:0}
 </tr>
 <tr>
 <td>任务与文件</td>
-<td>PostgreSQL 任务、Worker、MinIO、幂等、响应缓存与恢复</td>
-<td>加业务关联、任务事件、预算占用、产物版本与独立 Worker 运维</td>
+<td>PostgreSQL 任务、独立 Worker、私有/公开存储、回执恢复和事件关联</td>
+<td><a href="#t-03">T-03</a>/<a href="#t-27">T-27</a> 接入项目权限与服务授权，<a href="#t-04">T-04</a>/<a href="#t-32">T-32</a> 接入业务版本和生命周期</td>
 </tr>
 <tr>
 <td>登录与权限</td>
-<td>本机同源与 CSRF 校验，真实用户待实现</td>
-<td>会话用户、店铺角色和项目级权限</td>
+<td><a href="#t-02">T-02</a> 真实账号、同源 CSRF、成员维护和负责人移交</td>
+<td><a href="#t-03">T-03</a> 统一策略及项目成员边界，后续完成 <a href="#ac-44">AC-44</a> 跨模块闭环</td>
 </tr>
 <tr>
 <td>质检与交付</td>
@@ -2926,8 +2928,8 @@ tr:last-child td{border-bottom:0}
 </tr>
 <tr>
 <td>常驻与健康</td>
-<td>服务在当前执行环境曾退出，根因待查</td>
-<td>持续运行验证、Worker 心跳、就绪检查和启动诊断</td>
+<td>独立 Web/Worker、心跳、就绪诊断和隔离故障恢复通过</td>
+<td>目标主机长期运行、TLS、MinIO 和协调备份恢复待现场验收</td>
 </tr>
 </tbody>
 </table></div>
