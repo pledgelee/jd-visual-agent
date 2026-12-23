@@ -84,10 +84,10 @@ def checked_run(command, env, *, timeout=30):
 
 
 @contextmanager
-def service(command, env, log, stop=None):
+def service(command, env, log, stop=None, *, cwd=None):
     with log.open("wb") as output:
         process = subprocess.Popen(
-            command, cwd=log.parent, env=env, stdin=subprocess.DEVNULL,
+            command, cwd=cwd or log.parent, env=env, stdin=subprocess.DEVNULL,
             stdout=output, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW,
         )
         try:
@@ -147,6 +147,7 @@ def postgres(pg_bin, root, env, legacy):
         if legacy:
             for _ in range(2):
                 checked_run([psql, "-X", "-v", "ON_ERROR_STOP=1", "-f", HERE / "legacy_generation.sql"], env)
+        env["JD_QA_PG_CTL"] = str(pg_bin / "pg_ctl.exe")
         print(f"PostgreSQL ready on {LOOPBACK}:{env['PGPORT']} (PID {process.pid})", flush=True)
         yield
 
@@ -225,6 +226,7 @@ def object_storage(java, jar, root, env, legacy):
                 s3.put_object(Bucket=env["MINIO_BUCKET"], Key=LEGACY_KEY, Body=LEGACY_BODY, ContentType="text/plain")
         except (BotoCoreError, ClientError) as error:
             raise RuntimeError(f"S3Proxy setup failed: {error}") from error
+        env["JD_QA_S3_PID"] = str(process.pid)
         print(f"S3Proxy ready on {LOOPBACK}:{port} (PID {process.pid})", flush=True)
         yield
 

@@ -40,4 +40,33 @@ $smoke = 'scripts/testing/smoke_local_services.py'
 - 对象存储使用现有 `MINIO_*` 连接配置。`MINIO_BUCKET` 指向 `qa-public`，`JD_QA_PRIVATE_BUCKET` 提供第二个测试桶名，可由测试驱动按应用的既有配置映射。两个桶均使用签名访问。
 - 配置与数据落在 `JD_QA_ROOT` 指定的临时目录。供应商配置指向不可用的回环端点，应用联调使用自身的模拟供应商入口。夹具丢弃外层的数据库、对象存储、代理与供应商环境变量。
 
-此 S3Proxy 结果覆盖签名读写、跨客户端数据保持和匿名拒绝。MinIO 桶策略、应用私有存储路由、迁移命令、依赖故障时的健康降级及 Web/Worker 恢复由应用联调分别验收。
+上面的冒烟测试覆盖 S3 签名读写、跨客户端数据保持和匿名拒绝。应用的私有存储路由、迁移、健康诊断及 Web/Worker 恢复使用下面的进程联调验证。
+
+## T-31 进程联调
+
+使用上节的 `$py`、`$pg`、`$java`、`$jar` 和 `$fixture`。每条命令创建一个独立的数据库和对象存储。驱动启动实际的 Uvicorn 应用与 Worker 入口，在测试子进程中注册合成供应商。供应商写出带进程 PID 的提交与轮询记录，驱动核对这些记录、任务状态、用量与对象摘要。
+
+```powershell
+$services = @('--pg-bin', $pg, '--java', $java, '--s3-jar', $jar)
+$driver = @($py, '-X', 'utf8', '-B', '-m', 'scripts.testing.t31_runtime_acceptance')
+& $py -X utf8 -B $fixture @services -- @driver migrate
+& $py -X utf8 -B $fixture @services --legacy -- @driver migrate --legacy
+& $py -X utf8 -B $fixture @services -- @driver sync
+& $py -X utf8 -B $fixture @services -- @driver lost-cache
+& $py -X utf8 -B $fixture @services -- @driver cache-write
+& $py -X utf8 -B $fixture @services -- @driver async
+& $py -X utf8 -B $fixture @services -- @driver timeout
+& $py -X utf8 -B $fixture @services -- @driver health
+```
+
+| 场景 | 检查结果 |
+| --- | --- |
+| `migrate`、`migrate --legacy` | 迁移命令首次应用，再跑返回已就绪。旧库保留任务、上游编号、用量、资产与对象字节。 |
+| `sync` | 模拟请求进行中重启 Web。私有桶不可用造成保存失败后，重启 Worker 恢复原任务，提交一次、产物一个。同一请求重复投递仍返回原任务。检查私有对象签名访问、匿名拒绝以及读写均无公开桶回退。 |
+| `lost-cache` | 恢复入队后删除响应缓存，再启动 Worker。任务进入待核对，提交次数保持一次，两个桶都无新对象。 |
+| `cache-write` | 在供应商返回前把缓存目录替换为文件，验证真实缓存写入失败。保留上游编号与用量，无缓存时恢复请求返回 409，提交次数保持一次。 |
+| `async` | 取得远程编号后重启 Worker。新 Worker 沿原编号轮询一次，提交总数保持一次。 |
+| `timeout` | 模拟超时进入待核对。Worker 重启后仍保留原任务，提交总数保持一次，用量字段为空。 |
+| `health` | 停止 Worker 后把测试心跳推进至过期，再重启 Worker 验证就绪恢复。分别停止 S3Proxy 和 PostgreSQL，存活持续返回 200，就绪返回带诊断编号的 503，服务日志含同一个编号。 |
+
+进程重启采用 Windows 强制退出。心跳过期以临时数据库中的时间戳推进验证。此套件覆盖 S3 兼容接口和合成供应商，正式 MinIO 策略、站点 TLS、真实登录和费用对账另行验收。
