@@ -206,6 +206,7 @@ async function scenario(browser) {
   await openWorkbench(operator);
   await operator.getByText("当前账号尚未加入可访问项目。").waitFor();
   assert.deepEqual(await readProjectOptions(operator), ["请选择项目"]);
+  assert.equal(await operator.getByRole("link", { name: "项目时间线", exact: true }).count(), 0);
   assert.equal(await button(operator, "创建项目").count(), 0);
   await direct(owner, "POST", `/api/projects/${joined}/members`, 201, { user_id: member.id });
   await openWorkbench(operator);
@@ -380,6 +381,57 @@ async function scenario(browser) {
   await direct(operator, "POST", "/api/jobs", 403, { ...pending.request, idempotency_key: randomUUID() });
   await button(operator, "新建任务").click();
   await assertBlocked(operator, "已撤回");
+
+  const projectEventPath = `/projects/${joined}/timeline`;
+  const projectEventLink = operator.getByRole("link", { name: "项目时间线", exact: true });
+  const jobId = submitted.body.job.id;
+  const jobEventPath = `/jobs/${jobId}/events`;
+  const jobEventLink = operator.locator(`[data-job-id="${jobId}"]`).getByRole("link", { name: "任务事件", exact: true });
+  assert.equal(await projectEventLink.getAttribute("href"), "/app#" + projectEventPath);
+  assert.equal(await jobEventLink.getAttribute("href"), "/app#" + jobEventPath);
+
+  const projectEvents = await observe(operator, "GET", "/api" + projectEventPath, () => projectEventLink.click());
+  assert.equal(new URL(operator.url()).hash, "#" + projectEventPath);
+  const timeline = (await projectEvents.json()).items;
+  assert(timeline.some(item => item.action === "project_updated" && item.object_id === joined));
+  assert(timeline.every(item => item.project_id === joined));
+  await operator.getByRole("heading", { name: "更新项目", exact: true }).waitFor();
+  await capture(operator, "project-timeline");
+  await openWorkbench(operator);
+  await field(operator, "选择项目").selectOption(joined);
+  const jobEvents = await observe(operator, "GET", "/api" + jobEventPath, () => jobEventLink.click());
+  assert.equal(new URL(operator.url()).hash, "#" + jobEventPath);
+  const events = (await jobEvents.json()).items;
+  for (const action of ["created", "submitted", "responded", "saved"]) {
+    assert(events.some(item => item.action === action), "missing formal job event " + action);
+  }
+  assert(events.every(item => item.project_id === joined && item.object_id === jobId));
+  await operator.getByRole("heading", { name: "保存产物", exact: true }).waitFor();
+  await capture(operator, "formal-job-events");
+  console.log("Edge operator: workbench links opened the joined project's timeline and the formal job's recorded events.");
+
+  await openWorkbench(operator);
+  const auth = await observe(operator, "GET", path, () => field(operator, "选择项目").selectOption(joined));
+  assert.equal(await auth.request().headerValue("x-jd-workbench-poll"), null);
+  const { sessions } = await direct(operator, "GET", "/api/auth/sessions", 200);
+  const currentSession = sessions.find(session => session.current);
+  assert(currentSession);
+  const age = phase => execFileSync(python, ["-B", "-m", "scripts.testing.account_browser_acceptance",
+    "--age-session", currentSession.id, phase]);
+  const waitForPolls = status => Promise.all(["/api/jobs", path].map(pollPath => operator.waitForResponse(async response =>
+    new URL(response.url()).pathname === pollPath && response.request().method() === "GET" &&
+    response.status() === status && await response.request().headerValue("x-jd-workbench-poll") === "1",
+  )));
+  age("before");
+  await waitForPolls(200);
+  const expires = operator.waitForResponse(async response =>
+    ["/api/jobs", path].includes(new URL(response.url()).pathname) && response.status() === 401 &&
+    await response.request().headerValue("x-jd-workbench-poll") === "1");
+  age("cross");
+  await expires;
+  await operator.getByRole("heading", { name: "登录店铺" }).waitFor();
+  await capture(operator, "idle-workbench-expired");
+  console.log("Edge operator: passive job and authorization polls respected the original idle deadline.");
 
   assert.deepEqual(await operator.evaluate(() => Object.keys(localStorage)), []);
   assert.deepEqual(pageErrors, []);

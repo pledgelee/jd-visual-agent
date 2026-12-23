@@ -12,6 +12,7 @@ let granting = false;
 let lastJobs = '';
 let jobsRequest;
 const retryStorage = 'jd-generation-retries';
+const passivePoll = {headers: {'X-JD-Workbench-Poll': '1'}};
 let retryKeys = new Map();
 let formFingerprint;
 let legacyRetry;
@@ -38,6 +39,7 @@ function notify(message, error = false) {
 async function api(path, options = {}) {
   const response = await fetch(path, {...options, headers: {'X-JD-Session': sessionToken || '', ...options.headers}});
   if (!response.ok) {
+    if (response.status === 401) window.location.replace('/app#/login');
     let message = '请求失败，请稍后重试';
     try {
       const body = await response.json();
@@ -266,9 +268,9 @@ function renderGrantOptions(context, preferred) {
   ], preferred);
 }
 
-async function loadAuthorizations(context = selection, preferred) {
+async function loadAuthorizations(context = selection, preferred, {passive = false} = {}) {
   if (!allows(context?.project, 'authorization.read')) return;
-  const request = api(projectPath(context) + '/authorizations');
+  const request = api(projectPath(context) + '/authorizations', passive ? passivePoll : undefined);
   context.authorizationRequest = request;
   try {
     const result = await request;
@@ -282,10 +284,12 @@ async function loadAuthorizations(context = selection, preferred) {
     }
     context.authorizationsReady = true;
     context.authorizationError = '';
+    elements.projectTimeline.hidden = context.project.status !== 'active';
   } catch (error) {
     if (selection !== context || context.authorizationRequest !== request) return;
     context.authorizationsReady = false;
     context.authorizationError = '无法加载项目授权。' + error.message;
+    if (error.status === 403 || error.status === 404) elements.projectTimeline.hidden = true;
   } finally {
     if (selection === context && context.authorizationRequest === request) {
       context.authorizationRequest = null;
@@ -296,6 +300,9 @@ async function loadAuthorizations(context = selection, preferred) {
 
 function selectProject(project) {
   selection = project ? {project, authorizations: [], authorizationsReady: false} : undefined;
+  elements.projectTimeline.hidden = project?.status !== 'active';
+  if (elements.projectTimeline.hidden) elements.projectTimeline.removeAttribute('href');
+  else elements.projectTimeline.href = '/app#/projects/' + encodeURIComponent(project.id) + '/timeline';
   elements.authorization.replaceChildren();
   elements.grantDetails.open = false;
   elements.authorizationForm.reset();
@@ -440,6 +447,13 @@ function renderJob(job) {
   }
   const actions = document.createElement('div');
   actions.className = 'job-actions';
+  if (selection?.project.status === 'active' && job.event_project_id === selection.project.id && allows(job, 'job.read')) {
+    const link = document.createElement('a');
+    link.className = 'button';
+    link.href = '/app#/jobs/' + encodeURIComponent(job.id) + '/events';
+    link.textContent = '任务事件';
+    actions.appendChild(link);
+  }
   if (job.status === 'queued') {
     allowButton(actions, job, 'job.cancel', createButton('取消排队', () => jobAction('/api/jobs/' + job.id + '/cancel')));
   }
@@ -456,14 +470,14 @@ function renderJob(job) {
   return card;
 }
 
-async function loadJobs() {
+async function loadJobs({passive = false} = {}) {
   const context = selection;
   if (!context && !localWorkbench) return;
-  if (jobsRequest && jobsRequest.context === context) return;
-  const request = {context};
+  if (jobsRequest && jobsRequest.context === context && (passive || !jobsRequest.passive)) return;
+  const request = {context, passive};
   jobsRequest = request;
   try {
-    const result = await api('/api/jobs');
+    const result = await api('/api/jobs', passive ? passivePoll : undefined);
     if (selection !== context || jobsRequest !== request) return;
     const jobs = localWorkbench ? result.jobs : result.jobs.filter(job => job.project_id === context.project.id);
     const serialized = JSON.stringify(jobs);
@@ -474,7 +488,16 @@ async function loadJobs() {
     elements.empty.hidden = jobs.length > 0;
     elements.jobCount.textContent = jobs.length + ' 个任务';
   } catch (error) {
-    if (selection === context) throw error;
+    if (selection === context && jobsRequest === request) {
+      if (error.status === 403 && context) {
+        elements.projectTimeline.hidden = true;
+        elements.jobs.replaceChildren();
+        elements.empty.hidden = true;
+        elements.jobCount.textContent = '0 个任务';
+        lastJobs = '';
+      }
+      throw error;
+    }
   } finally {
     if (jobsRequest === request) jobsRequest = undefined;
   }
@@ -688,9 +711,9 @@ async function initialize() {
     window.setInterval(() => {
       updateControls();
       if (requiresAuthorization() && selection && !selection.authorizationRequest && !granting && !submitting) {
-        void loadAuthorizations(selection);
+        void loadAuthorizations(selection, undefined, {passive: true});
       }
-      loadJobs().catch(error => notify(error.message, true));
+      loadJobs({passive: true}).catch(error => notify(error.message, true));
     }, 3000);
   } catch (error) {
     notify(error.message, true);

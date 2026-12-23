@@ -450,6 +450,48 @@ class Accounts(unittest.TestCase):
         self.assertEqual(active.get("/api/auth/session").status_code, 401)
         self.assertEqual(active.get("/api/auth/sessions").status_code, 401)
 
+    def test_workbench_poll_preserves_idle_deadline_and_only_applies_to_list_gets(self):
+        owner = self.owner()
+        project = owner.post("/api/projects", json={"name": "轮询测试项目"}).json()["project"]["id"]
+        session_id = owner.get("/api/auth/sessions").json()["sessions"][0]["id"]
+        poll = {"X-JD-Workbench-Poll": "1"}
+        lists = ("/api/jobs", f"/api/projects/{project}/authorizations")
+
+        def age():
+            return self.query("""
+                UPDATE sessions SET last_seen_at=clock_timestamp()-interval '11 hours 59 minutes 30 seconds'
+                WHERE id=%s RETURNING last_seen_at, expires_at
+            """, session_id)[0]
+
+        def times():
+            return self.query("SELECT last_seen_at, expires_at FROM sessions WHERE id=%s", session_id)[0]
+
+        original = age()
+        for path in lists:
+            self.assertEqual(owner.get(path, headers=poll).status_code, 200)
+            self.assertEqual(times(), original)
+
+        for path in (*lists, "/api/projects", f"/api/projects/{project}/timeline"):
+            original = age()
+            headers = {} if path in lists else poll
+            self.assertEqual(owner.get(path, headers=headers).status_code, 200)
+            last_seen, expires = times()
+            self.assertGreater(last_seen, original[0])
+            self.assertEqual(expires, original[1])
+
+        # Exercise a write to the same path that accepts passive GETs.
+        self.assertEqual(owner.post(lists[0], headers={**poll, "X-JD-Session": "bad"}).status_code, 403)
+        original = age()
+        self.assertEqual(owner.post(lists[0], headers=poll, json={}).status_code, 422)
+        self.assertGreater(times()[0], original[0])
+        self.assertEqual(times()[1], original[1])
+
+        age()
+        self.assertEqual(owner.get(lists[0], headers=poll).status_code, 200)
+        self.query("UPDATE sessions SET last_seen_at=last_seen_at-interval '30 seconds' WHERE id=%s", session_id)
+        for path in lists:
+            self.assertEqual(owner.get(path, headers=poll).status_code, 401)
+
     def test_guest_bootstrap_in_second_tab_preserves_cookie_binding(self):
         tab_a = self.client()
         self.assertEqual(tab_a.post("/api/setup", json=self.setup).status_code, 200)
