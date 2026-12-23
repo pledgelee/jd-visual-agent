@@ -71,6 +71,8 @@ $driver = @($py, '-X', 'utf8', '-B', '-m', 'scripts.testing.t31_runtime_acceptan
 
 进程重启采用 Windows 强制退出。心跳过期以临时数据库中的时间戳推进验证。此套件覆盖 S3 兼容接口和合成供应商，正式环境的 MinIO 策略、TLS、团队账号和费用对账另行验收。
 
+<a id="t31-backup-restore"></a>
+
 ### T-31 协调备份恢复
 
 沿用上文的工具路径。PostgreSQL 的 `bin` 目录还需包含同版本的 `pg_dump.exe` 和 `pg_restore.exe`。
@@ -94,7 +96,7 @@ $driver = @($py, '-X', 'utf8', '-B', '-m', 'scripts.testing.t31_runtime_acceptan
 & $py -X utf8 -B $fixture @services --deployment-roles --legacy -- $py -X utf8 -B -m scripts.testing.deployment_roles
 ```
 
-2026-12-23 在 PostgreSQL 17.12 和 S3Proxy 4.3.0 的隔离夹具中执行两条命令。空库初始化和旧表升级均通过，迁移历史覆盖 0001 至 0008，回执写入、意图对账和清理均由非超级用户运行角色完成。
+集成提交 `813a50e` 在 PostgreSQL 17.12 和 S3Proxy 4.3.0 的隔离夹具中通过空库初始化和旧表升级。迁移历史覆盖 0001 至 0010。非超级用户运行角色可记录派发和回执、对账并清理资产意图。恢复角色通过独立的账号恢复与审计检查。
 
 使用 Windows 版 Nginx 和 OpenSSL 检查发布入口。将 `$nginx` 和 `$openssl` 指向可执行文件。夹具复用 Web 单元中的启动命令和 Nginx 配置模板，替换为回环端口和临时证书，验证 HTTP 重定向、HTTPS 代理、模型路由和前端资源。
 
