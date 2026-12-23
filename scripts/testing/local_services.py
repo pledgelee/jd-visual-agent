@@ -113,9 +113,13 @@ def service(command, env, log, stop=None, *, cwd=None):
                 try:
                     if stop is None:
                         process.terminate()
+                        process.wait(timeout=15)
                     else:
                         checked_run(stop, env, timeout=15)
-                    process.wait(timeout=15)
+                        # Give PostgreSQL time to finish its shutdown checkpoint.
+                        exit_code = process.wait(timeout=60)
+                        if exit_code:
+                            raise RuntimeError(f"{Path(command[0]).name} exited {exit_code} during shutdown")
                 finally:
                     if process.poll() is None:
                         process.kill()
@@ -176,7 +180,7 @@ def postgres(pg_bin, root, env, legacy, deployment_roles):
 
     psql = pg_bin / "psql.exe"
     command = [pg_bin / "postgres.exe", "-D", data, "-h", LOOPBACK, "-p", env["PGPORT"]]
-    stop = [pg_bin / "pg_ctl.exe", "-D", data, "-m", "fast", "-t", "10", "-w", "stop"]
+    stop = [pg_bin / "pg_ctl.exe", "-D", data, "-m", "fast", "-W", "stop"]
 
     def accepting_connections():
         result = subprocess.run(
