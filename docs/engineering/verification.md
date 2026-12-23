@@ -25,6 +25,7 @@ python -m venv .venv
 | 生成、恢复、入口 | `.\.venv\Scripts\python.exe -X utf8 -B -m unittest discover -s tests -v` | 供应商模拟、恢复去重、入口与会话隔离测试通过 |
 | Windows 连接工具 | `.\.venv\Scripts\python.exe -X utf8 -B -m unittest discover -s ops -p "test_*.py" -v` | 使用临时配置与模拟 SSH 的启动、重试、主机校验测试通过 |
 | 生图页面 | `node --check frontend/generation.js` | JavaScript 语法检查通过。交互改动还要用模拟数据验证模型选择、提交与下载 |
+| React 工作区 | `npm.cmd --prefix frontend ci`，随后运行 `npm.cmd --prefix frontend run build` | TypeScript 检查和 Vite 生产构建通过 |
 | 文档 | `python -X utf8 -B scripts/docs/check_docs.py` | 本地链接、编号、决策、任务和离线页面一致 |
 
 离线套件使用模拟服务商。故障用例会输出一次预期的 `save_failed`，以测试最终结论为准。正式采购、付费测试、服务器部署和修改存储策略分别按对应任务范围执行。
