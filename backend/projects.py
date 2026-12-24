@@ -52,7 +52,8 @@ WITH related AS (
         SELECT count(*) AS pending_count, count(*) FILTER (WHERE t.user_id=%(uid)s) AS todo_count,
                (array_agg(w.display_name ORDER BY (t.user_id=%(uid)s) DESC,t.id))[1] AS assignee,
                (array_agg(w.id ORDER BY (t.user_id=%(uid)s) DESC,t.id))[1] AS assignee_id,
-               (array_agg(i.id ORDER BY (t.user_id=%(uid)s) DESC,t.id))[1] AS work_item_id
+               (array_agg(i.id ORDER BY (t.user_id=%(uid)s) DESC,i.created_at DESC NULLS LAST,t.id)
+                 FILTER (WHERE i.id IS NOT NULL))[1] AS work_item_id
         FROM account_assignments t JOIN users w ON w.id=t.user_id LEFT JOIN work_items i ON i.id=t.id
         WHERE t.store_id=p.store_id AND t.project_id=p.id AND t.completed_at IS NULL
     ) a
