@@ -211,9 +211,11 @@ class Projects:
         if changes:
             project.update(values)
             self.db.execute("""UPDATE projects SET name=%s,category=%s,specification=%s,
-                version=version+1,updated_at=clock_timestamp() WHERE id=%s""",
+                brief_version=brief_version+1, reviewed_version=NULL, version=version+1,updated_at=clock_timestamp() WHERE id=%s""",
                 project["name"], project["category"], project["specification"], pid)
             self.record(pid, "edited", changes)
+            from backend.project_work import refresh_work
+            refresh_work(self, pid)
         return self.detail(pid)
 
     def advance(self, pid, data):
@@ -233,6 +235,7 @@ class Projects:
             version=version+1,updated_at=clock_timestamp() WHERE id=%s""", pid)
         self.db.execute("""UPDATE account_assignments SET completed_at=clock_timestamp()
             WHERE project_id=%s AND kind='project_input' AND completed_at IS NULL""", pid)
+        self.db.execute("""UPDATE work_items SET status='cancelled' WHERE project_id=%s AND status IN ('open','in_progress')""", pid)
         self.record(pid, "cancelled", ["status", "archived_at"])
         return self.detail(pid)
 
