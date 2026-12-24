@@ -325,6 +325,32 @@ class PermissionApiTests(ProjectApiFixture):
         self.login(owner, "owner", OWNER_PASSWORD)
         return owner
 
+    def test_project_job_history_pages_only_linked_jobs_and_rechecks_membership(self):
+        project = self.project()
+        url = "/api/projects/" + project
+        member, uid = self.operator()
+        self.assertEqual(member.get(url + "/jobs").status_code, 403)
+        self.assertEqual(self.owner.post(url + "/members", json={"user_id": uid}).status_code, 201)
+        payload = self.job_input(project, self.grant(project))
+        ids = {self.queue(payload, project)["id"] for _ in range(21)}
+        self.store.create_job({"project_id": project}, str(uuid4()), "legacy-same-text")
+        other = self.project("其他项目")
+        self.queue(self.job_input(other, self.grant(other)), other)
+        self.assertEqual(self.owner.post(url + "/cancel", json={"expected_version": 2}).status_code, 200)
+        for client in (member, self.owner):
+            pages = [client.get(url + "/jobs", params={"page": i}).json() for i in (1, 2)]
+            self.assertEqual([p["has_more"] for p in pages], [True, False])
+            rows = pages[0]["jobs"] + pages[1]["jobs"]
+            self.assertCountEqual([row["id"] for row in rows], ids)
+            for row in rows:
+                self.assertEqual(row["status"], "cancelled")
+                self.assertFalse(row["can_recover"])
+                self.assertNotIn("job.create", row["allowed_actions"])
+                self.assertNotIn("request", row)
+        self.assertEqual(self.owner.delete(url + "/members/" + uid).status_code, 200)
+        self.assertEqual(member.get(url + "/jobs").status_code, 403)
+        self.assertEqual(member.post(f"/api/jobs/{next(iter(ids))}/recover").status_code, 403)
+
     def test_cancel_project_preserves_dispatched_usage_and_recovery_but_stops_new_work(self):
         worker, provider = self.generation()
         self.enterContext(patch.dict(os.environ, {"JD_GENERATION_DATA": str(worker.data_dir)}))
@@ -340,6 +366,10 @@ class PermissionApiTests(ProjectApiFixture):
         queued = owner.post("/api/jobs", json={**original, "idempotency_key": str(uuid4())}).json()["job"]["id"]
         self.assertEqual(owner.post(url + "/cancel", json={"expected_version": 1}).status_code, 200)
         self.assertEqual(self.store.job(queued)["status"], "cancelled")
+        jobs = owner.get(url + "/jobs").json()["jobs"]
+        self.assertEqual([(j["id"], j["can_recover"]) for j in jobs], [(queued, False), (job, True)])
+        self.assertIn("job.recover", jobs[1]["allowed_actions"])
+        self.assertTrue(jobs[1]["has_events"])
         self.assertEqual(owner.get("/api/projects").json()["projects"], [])
         self.assertEqual(owner.get(url).json()["project"]["status"], "cancelled")
         self.assertEqual(owner.post(url + "/authorizations", json=self.grant_input()).status_code, 409)
@@ -351,6 +381,12 @@ class PermissionApiTests(ProjectApiFixture):
         self.assertTrue(worker.run_once())
         self.assertFalse(worker.run_once())
         self.assertEqual(self.store.job(job)["status"], "succeeded")
+        recovered = owner.get(url + "/jobs").json()["jobs"][1]
+        self.assertEqual(recovered["id"], job)
+        self.assertFalse(recovered["can_recover"])
+        self.assertEqual(len(recovered["assets"]), 1)
+        self.assertCountEqual(recovered["assets"][0]["allowed_actions"], ["asset.read", "asset.download"])
+        self.assertEqual(owner.get(recovered["assets"][0]["url"] + "?download=true").content, image_bytes())
         self.assertEqual(len(provider.log.read_text().splitlines()), 1)
         self.assertEqual(owner.get(url + "/authorizations").json()["authorizations"][0]["used_calls"], 1)
 

@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlsplit
 import uuid
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
@@ -268,6 +268,11 @@ def create_app() -> FastAPI:
             return False
         return response_path(data_dir, cache_id).is_file()
 
+    def can_recover(job: dict) -> bool:
+        return job["status"] in ("save_failed", "uncertain") and (
+            job.get("remote_pollable") or has_cached_response(job["id"])
+        )
+
     def public_job(job: dict, access=None) -> dict:
         actions, reasons = allowed_actions(access, job)
         return {
@@ -281,9 +286,7 @@ def create_app() -> FastAPI:
             "created_at": job["created_at"], "updated_at": job["updated_at"],
             "assets": [public_asset(asset, access) for asset in store.assets(job["id"])],
             "allowed_actions": actions, "denial_reasons": reasons,
-            "can_recover": job["status"] in ("save_failed", "uncertain") and (
-                job.get("remote_pollable") or has_cached_response(job["id"])
-            ),
+            "can_recover": can_recover(job),
         }
 
     @app.get("/api/health")
@@ -463,6 +466,30 @@ def create_app() -> FastAPI:
             raise HTTPException(403, "本机模式不提供正式审批")
         return {"approvals": store.approvals(store_id=str(access.store_id), project_id=str(project_id)),
                 "allowed_actions": allowed_actions(access, {"project_id": project_id})[0]}
+
+    @app.get("/api/projects/{project_id}/jobs", dependencies=[Depends(require_schema)])
+    def project_jobs(project_id: uuid.UUID, request: Request, page: int = Query(1, ge=1, le=1000000)):
+        if not server:
+            raise HTTPException(403, "本机模式不提供正式项目")
+        access = enforce(request, "job.read", {"project_id": project_id})
+        if project_id not in access.project_ids:
+            raise HTTPException(404, "项目不存在")
+        size = 20
+        records = store.project_jobs(access.store_id, project_id, limit=size + 1, offset=(page - 1) * size)
+        history = []
+        for job in records[:size]:
+            actions, _ = allowed_actions(access, job)
+            assets = []
+            for asset in job["assets"]:
+                permissions, _ = allowed_actions(access, asset)
+                assets.append({"id": asset["id"], "mime": asset["mime"], "url": "/api/assets/" + asset["id"],
+                               "allowed_actions": [a for a in permissions if a in ("asset.read", "asset.download")]})
+            history.append({
+                "id": job["id"], "status": job["status"], "created_at": job["created_at"],
+                "can_recover": can_recover(job), "assets": assets, "has_events": job["has_events"],
+                "allowed_actions": [a for a in actions if a in ("job.read", "job.recover")],
+            })
+        return {"jobs": history, "has_more": len(records) > size}
 
     @app.get("/api/jobs", dependencies=[Depends(require_schema)])
     def jobs(request: Request):

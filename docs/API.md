@@ -100,10 +100,13 @@
 | `GET /api/me/tasks?view=all` | 先限定店铺和可访问项目，再取本人创建、成员或本人有未决指派的项目。负责人无关的项目仅在全店入口可见。 |
 | `GET /api/projects?view=all` | 负责人全店，运营限有效项目成员。无任何查询参数时兼容工作台，返回全部可见未归档项目。 |
 | `GET /api/projects/{id}` | 返回 `project`，含成员、待办、阻塞、动作及按版本逆序的 `timeline`。独立操作记录仍从 `GET /api/projects/{id}/timeline` 查询。 |
+| `GET /api/projects/{id}/jobs?page=1` | 负责人及有效成员可按项目 UUID 查看已有生成任务。按创建时间和编号倒序，每页 20 条，返回 `jobs`、`has_more`。历史详情根据 `has_events` 和读取权限提供任务事件，按产物权限预览、下载。仅 `can_recover` 为真且允许 `job.recover` 时可调用原任务的 `/recover`，操作时重新核权。 |
 | `PATCH /api/projects/{id}` | 可访问的运营和负责人传 `expected_version` 和至少一个名称、类目或规格字段。成员加入正文或移除查询参数也可带版本，旧调用方可省略成员操作版本。版本冲突返回 409、`current`、`current_version`、`differences` 及请求号，用户比较后决定采用服务器内容或保留本人修改再保存。 |
 | `POST /api/projects/{id}/cancel` | 负责人传 `expected_version`，取消后保留历史与已派发用量。禁止新增工作、上传、授权和审批。仍可移出成员、核对原任务、轮询或恢复保存已有响应。 |
 
-两个列表共用 `q`（名称、类目、规格子串）、`stage`、`member_id`、`view`、`page`（从 1 起）、`page_size`（默认 20，最大 100）。响应含 `projects`、`counts`、`total`、页码与页大小。计数与分页在同一权限和筛选快照计算。已取消、已交接和旧归档归 `history`，活跃且本人有未决事项归 `todo`，剩余归 `in_progress`。全部视图 `all` 优先待办，再按更新时间和 UUID 降序。每项含 `stage`、`pending_count`、`todo_count`、`assignee`、`next_action`、`updated_at`。账号停用或移出项目后即使是创建者也不会获得项目访问权。
+创建响应丢失时，同一新建表单按名称、类目、规格去首尾空白后的组合复用请求编号。编辑后还原仍能找回原项目及初始待办。重新进入“新建项目”会使用新编号，允许同名项目。
+
+个人和全店项目列表共用 `q`（名称、类目、规格子串）、`stage`、`member_id`、`view`、`page`（从 1 起）、`page_size`（默认 20，最大 100）。响应含 `projects`、`counts`、`total`、页码与页大小。计数与分页在同一权限和筛选快照计算。已取消、已交接和旧归档归 `history`，活跃且本人有未决事项归 `todo`，剩余归 `in_progress`。全部视图 `all` 优先待办，再按更新时间和 UUID 降序。每项含 `stage`、`pending_count`、`todo_count`、`assignee`、`next_action`、`updated_at`。账号停用或移出项目后即使是创建者也不会获得项目访问权。
 
 <a id="contract-4"></a>
 

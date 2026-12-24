@@ -47,20 +47,33 @@ async function create(p,name,drop=false) {
   await field(p,"项目名称").fill(name);
   await field(p,"商品类目").fill("家居收纳");
   await field(p,"主推规格").fill("大号");
-  let original;
+  let original, originalKey;
   if (drop) {
     await p.route(origin+"/api/projects",async route => {
-      original = (await (await route.fetch()).json()).project.id;
+      originalKey = route.request().postDataJSON().idempotency_key;
+      original = (await (await route.fetch()).json()).project;
       await route.abort();
     },{times:1});
     await button(p,"创建项目").click();
     await p.getByRole("alert").waitFor();
     assert.equal(await field(p,"项目名称").inputValue(),name);
+    assert(originalKey);
+    assert.equal(original.assignments[0].kind,"project_input");
+    await field(p,"项目名称").fill(name + "改");
+    await field(p,"项目名称").fill(" " + name + " ");
+    await field(p,"商品类目").fill(" 家居收纳");
+    await field(p,"主推规格").fill("大号　");
   }
   const saved = await observe(p,"POST","/api/projects",201,() => button(p,"创建项目").click());
   const { project, created } = await saved.json();
+  if (drop) {
+    assert.equal(saved.request().postDataJSON().idempotency_key,originalKey);
+    assert.equal(project.id,original.id);
+    assert.deepEqual(project.assignments,original.assignments);
+    assert.equal(project.assignments.length,1);
+    assert.equal((await data(p,"/api/me/tasks?q="+encodeURIComponent(name))).total,1);
+  }
   assert.equal(created,!drop);
-  if (drop) assert.equal(project.id,original);
   await heading(p,name);
   assert.equal(project.todo_count,1);
   return project.id;
@@ -170,8 +183,11 @@ async function run(browser) {
   assert.equal((await data(owner,"/api/projects")).projects.length,1);
   await data(other,url,403);
   await data(operator,url,403);
+  await link(operator,"我的任务").click();
+  assert.notEqual(await create(operator,"运营草稿"),mine,"explicit new form allows identical project details");
+  assert.equal((await data(operator,"/api/me/tasks")).counts.todo,2);
   assert.deepEqual(errors,[]);
-  console.log("Edge",browser.version(),"passed creation replay, counts, membership, two sessions, offline edits, conflict resolution, guards, revocation and history.");
+  console.log("Edge",browser.version(),"passed lost create + edit + normalized restore with same key, project and assignment, explicit same-name creation, counts, membership, two sessions, offline edits, conflict resolution, guards, revocation and history.");
 }
 (async () => {
   const browser = await chromium.launch({executablePath,headless:true});

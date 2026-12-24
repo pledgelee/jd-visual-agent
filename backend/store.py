@@ -151,6 +151,21 @@ class Store:
                 return []
             return [dict(row) for row in cursor.fetchall()]
 
+    def project_jobs(self, store_id, project_id, *, limit, offset):
+        with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute("""
+                SELECT j.id, j.project_id_uuid, j.status, j.created_at, j.remote_pollable,
+                       u.id IS NOT NULL AS has_events,
+                       (SELECT coalesce(json_agg(json_build_object('id',a.id,'mime',a.mime,
+                            'project_id_uuid',a.project_id_uuid) ORDER BY a.created_at,a.id),'[]')
+                        FROM generation_assets a WHERE a.job_id=j.id AND a.project_id_uuid=j.project_id_uuid) AS assets
+                FROM generation_jobs j JOIN projects p ON p.id=j.project_id_uuid
+                LEFT JOIN users u ON u.id=j.requested_by AND u.store_id=p.store_id
+                WHERE p.store_id=%s AND j.project_id_uuid=%s
+                ORDER BY j.created_at DESC,j.id DESC LIMIT %s OFFSET %s
+            """, (str(store_id), str(project_id), limit, offset))
+            return cursor.fetchall()
+
     def job(self, job_id: str) -> dict | None:
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute("SELECT * FROM generation_jobs WHERE id=%s", (job_id,))

@@ -2068,7 +2068,8 @@ tr:last-child td{border-bottom:0}
 <p><code>0013_project_workspace.sql</code> 原位扩展 0009 的表，保留 UUID、创建人、版本、成员、审批和任务关联。项目补齐同店负责人、类目、规格、阶段、更新时间和创建重试键。升级时按同店唯一负责人回填，旧项目保留原状态并追加一条 <code>imported</code>，旧归档缺时间时沿用创建时间。旧项目不会补造指派或交接。应用迁移后重新执行 <code>deploy/grants.sql</code>。</p>
 <ul>
 <li>业务写入沿用 <a href="#t-02">T-02</a> 的 <code>account_instance</code> 行锁，与停用及转交串行。创建事务写项目、创建人成员、初始指派、阶段历史及审计，按店铺、创建人和 UUID 重试键唯一。移出成员时把该项目未决指派交回负责人。账号转交要求接收人对全部相关项目可见，负责人双人移交同步更新活跃项目负责人。</li>
-<li><code>account_assignments.project_id</code> 用同店外键关联项目。初始 <code>kind=project_input</code> 的 <code>target_id</code> 指项目，同项目唯一。<a href="#t-25">T-25</a> 后续写入真实工作项时，<code>target_id</code> 指具体对象，保留 <code>project_id</code> 和 <code>user_id</code>，处理完设置 <code>completed_at</code>。个人列表按项目聚合未决记录。<a href="#t-29">T-29</a> 通知另存接收人和对象，已读不改变待办。<a href="#t-21">T-21</a> 交接归档时关闭制作待办并保留独立对账。</li>
+<li><code>account_assignments.project_id</code> 用同店外键关联项目。新增指派或改动类型、项目、目标时，触发器要求 <code>kind=project_input</code> 的 <code>project_id</code> 非空且等于 <code>target_id</code>，唯一索引保证每个项目最多一条初始指派。<a href="#t-25">T-25</a> 后续写入真实工作项时，<code>target_id</code> 指具体对象，保留 <code>project_id</code> 和 <code>user_id</code>，处理完设置 <code>completed_at</code>。个人列表按项目聚合未决记录。<a href="#t-29">T-29</a> 通知另存接收人和对象，已读不改变待办。<a href="#t-21">T-21</a> 交接归档时关闭制作待办并保留独立对账。</li>
+<li>0012 的 <code>kind</code> 是自由文本。升级保留所有旧指派的编号、用户、类型、目标和完成时间，<code>project_id</code> 留空。即使类型恰为 <code>project_input</code> 且目标与某个项目编号相同，也不推断关联、不计入项目聚合、不随项目取消关闭。未结记录仍阻止账号停用，可通过账号管理转交或更新完成时间，已结记录保留原归属。</li>
 <li>取消和撤销未派发队列在一个事务内完成。上传意图、授权、审批和新任务入库前锁定并核验项目。Worker 在既有派发锁内，用写入 <code>handed_off_at</code> 的事务对项目取 <code>FOR SHARE</code> 锁，提交后即释放项目锁。取消先提交时拒绝派发并释放额度。交接给供应商的记录先提交时保留原调用、用量和响应恢复。</li>
 </ul>
 
@@ -2471,6 +2472,10 @@ tr:last-child td{border-bottom:0}
 <td>返回 <code>project</code>，含成员、待办、阻塞、动作及按版本逆序的 <code>timeline</code>。独立操作记录仍从 <code>GET /api/projects/{id}/timeline</code> 查询。</td>
 </tr>
 <tr>
+<td><code>GET /api/projects/{id}/jobs?page=1</code></td>
+<td>负责人及有效成员可按项目 UUID 查看已有生成任务。按创建时间和编号倒序，每页 20 条，返回 <code>jobs</code>、<code>has_more</code>。历史详情根据 <code>has_events</code> 和读取权限提供任务事件，按产物权限预览、下载。仅 <code>can_recover</code> 为真且允许 <code>job.recover</code> 时可调用原任务的 <code>/recover</code>，操作时重新核权。</td>
+</tr>
+<tr>
 <td><code>PATCH /api/projects/{id}</code></td>
 <td>可访问的运营和负责人传 <code>expected_version</code> 和至少一个名称、类目或规格字段。成员加入正文或移除查询参数也可带版本，旧调用方可省略成员操作版本。版本冲突返回 409、<code>current</code>、<code>current_version</code>、<code>differences</code> 及请求号，用户比较后决定采用服务器内容或保留本人修改再保存。</td>
 </tr>
@@ -2480,7 +2485,8 @@ tr:last-child td{border-bottom:0}
 </tr>
 </tbody>
 </table></div>
-<p>两个列表共用 <code>q</code>（名称、类目、规格子串）、<code>stage</code>、<code>member_id</code>、<code>view</code>、<code>page</code>（从 1 起）、<code>page_size</code>（默认 20，最大 100）。响应含 <code>projects</code>、<code>counts</code>、<code>total</code>、页码与页大小。计数与分页在同一权限和筛选快照计算。已取消、已交接和旧归档归 <code>history</code>，活跃且本人有未决事项归 <code>todo</code>，剩余归 <code>in_progress</code>。全部视图 <code>all</code> 优先待办，再按更新时间和 UUID 降序。每项含 <code>stage</code>、<code>pending_count</code>、<code>todo_count</code>、<code>assignee</code>、<code>next_action</code>、<code>updated_at</code>。账号停用或移出项目后即使是创建者也不会获得项目访问权。</p>
+<p>创建响应丢失时，同一新建表单按名称、类目、规格去首尾空白后的组合复用请求编号。编辑后还原仍能找回原项目及初始待办。重新进入“新建项目”会使用新编号，允许同名项目。</p>
+<p>个人和全店项目列表共用 <code>q</code>（名称、类目、规格子串）、<code>stage</code>、<code>member_id</code>、<code>view</code>、<code>page</code>（从 1 起）、<code>page_size</code>（默认 20，最大 100）。响应含 <code>projects</code>、<code>counts</code>、<code>total</code>、页码与页大小。计数与分页在同一权限和筛选快照计算。已取消、已交接和旧归档归 <code>history</code>，活跃且本人有未决事项归 <code>todo</code>，剩余归 <code>in_progress</code>。全部视图 <code>all</code> 优先待办，再按更新时间和 UUID 降序。每项含 <code>stage</code>、<code>pending_count</code>、<code>todo_count</code>、<code>assignee</code>、<code>next_action</code>、<code>updated_at</code>。账号停用或移出项目后即使是创建者也不会获得项目访问权。</p>
 
 <h2 id="contract-4">20.4 阶段推进接口</h2>
 <p>阶段推进使用 <code>POST /api/projects/{id}/advance</code>，由服务端调用相应业务校验。正常推进一次只变更一级。第 3、4、6 步确认接口在批准事务中调用同一推进逻辑。浏览历史步骤只切换视图，显式提交变更后才触发版本影响计算。</p>
@@ -3058,6 +3064,9 @@ tr:last-child td{border-bottom:0}
 <p>当前本地候选包含 M0 的 <a href="#t-31">T-31</a>/<a href="#t-26">T-26</a> 和 M1 的 <a href="#t-02">T-02</a>/<a href="#t-03">T-03</a>、<a href="#t-01">T-01</a> 项目与我的任务。目标主机、正式 MinIO 策略和三色商品首测尚待现场验收。</p>
 <h3>T-01 项目候选 · 2026-12-24</h3>
 <ul>
+<li>
+<p>独立复核后修复三处。历史详情可按项目分页回看生成任务和事件，运营在新会话恢复保存失败的原任务并下载，合成供应商只提交一次，移出项目后失去访问权。新建表单丢失响应后编辑再还原仍取回原项目和初始待办，另开表单可建同名项目。0012 旧指派保留原值和转交能力，不根据自由文本推断项目关联。隔离全量 125 项、定向 42 项、启动器 9 项、四组 Edge 验收、受限角色空库与旧库、生产构建均通过。</p>
+</li>
 <li>
 <p>隔离应用全量 121 项、Windows 启动器 9 项、生产构建、账号/项目/工作台三套 Edge 场景及新旧库受限角色均退出 0。随后补充取消与派发提交顺序测试，旧实现先复现错误的派发时间。修正后重跑派发、取消、额度和原结果恢复 13 项，退出 0，覆盖取消先提交和派发先提交两种顺序。</p>
 </li>

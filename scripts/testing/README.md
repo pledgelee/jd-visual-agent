@@ -137,10 +137,13 @@ node --check frontend/generation.js
 & $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m scripts.testing.account_browser_acceptance --browser $browser
 $evidence = Join-Path $env:TEMP 'jd-t01-ctx_e2961c4dc481'
 & $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m scripts.testing.account_browser_acceptance --browser $browser --projects --evidence $evidence
+& $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m scripts.testing.workbench_browser_acceptance --browser $browser --history --evidence $evidence
 & $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m scripts.testing.workbench_browser_acceptance --browser $browser
 ```
 
-项目场景从站点根入口建店、邀请和登录，使用负责人、同一运营的两个隔离上下文和无关运营。丢弃创建响应后用原编号重试，验证待办去重、全店范围、搜索、成员撤销、断网编辑、409 差异及人工合并、刷新、只读历史和阶段拦截。桌面与 375 像素视口截图用于检查布局。原工作台无参数选择器只返回可见未归档项目。
+项目场景从站点根入口建店、邀请和登录，使用负责人、同一运营的两个隔离上下文和无关运营。创建提交后丢弃响应，改动再还原输入并调整首尾空格，核对重试键、项目和初始待办，另开表单可新建同名项目。还验证全店范围、搜索、成员撤销、断网编辑、409 差异及人工合并、刷新、只读历史和阶段拦截。桌面与 375 像素视口截图用于检查布局。原工作台无参数选择器只返回可见未归档项目。
+
+`--history` 在隔离 S3Proxy 暂停私有桶，让合成任务进入保存失败后取消项目。恢复桶并用新会话从“我的任务 → 历史”找回原任务，验证恢复保存、下载内容、任务事件、选择器排除归档及移出成员后的访问拒绝。核对供应商只提交一次、原授权用量和私有产物。
 
 <a id="t03-workbench-acceptance"></a>
 
