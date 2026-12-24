@@ -30,6 +30,7 @@ export const titles = { audit: "操作审计", system: "系统错误", project: 
 
 export const objectNames = {
   store: "店铺", user: "成员", invitation: "邀请", project: "项目", approval: "审批",
+  work_item: "待办",
   asset_version: "素材版本", job: "任务", budget_authorization: "额度授权",
   charge_record: "费用记录", internal_export: "内部导出",
 };

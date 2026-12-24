@@ -11,6 +11,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 
 class AuditAction(StrEnum):
+    PROVIDER_CONFIG_ACTIVATED = "provider_config_activated"
     ACCOUNT_INITIALIZED = "account_initialized"
     INVITATION_CREATED = "invitation_created"
     ACCOUNT_ACTIVATED = "account_activated"
@@ -38,6 +39,7 @@ class AuditAction(StrEnum):
     PROJECT_MEMBER_REMOVED = "project_member_removed"
     PROJECT_UPDATED = "project_updated"
     APPROVAL_DECIDED = "approval_decided"
+    WORK_ITEM_UPDATED = "work_item_updated"
     ASSET_SAVED = "asset_saved"
     ASSET_ACCESSED = "asset_accessed"
     BUDGET_RESERVED = "budget_reserved"
@@ -60,11 +62,13 @@ class AuditOutcome(StrEnum):
 
 
 class ObjectType(StrEnum):
+    PROVIDER_CONFIG = "provider_config"
     STORE = "store"
     USER = "user"
     INVITATION = "invitation"
     PROJECT = "project"
     APPROVAL = "approval"
+    WORK_ITEM = "work_item"
     ASSET_VERSION = "asset_version"
     JOB = "job"
     BUDGET_AUTHORIZATION = "budget_authorization"
@@ -151,7 +155,8 @@ class ReauthenticationRequired(PermissionError):
 
 
 _USAGE_FIELDS = ("input_tokens", "output_tokens", "image_count")
-_TIMELINE_ACTIONS = (AuditAction.PROJECT_UPDATED, AuditAction.APPROVAL_DECIDED, AuditAction.ASSET_SAVED)
+_TIMELINE_ACTIONS = (AuditAction.PROJECT_UPDATED, AuditAction.APPROVAL_DECIDED,
+                     AuditAction.WORK_ITEM_UPDATED, AuditAction.ASSET_SAVED)
 
 
 @dataclass(frozen=True)

@@ -12,7 +12,9 @@
 |---|---|
 | `GET /api/health`、`GET /api/session` | 探测生成服务及取得本机工作台令牌。离线原型可访问健康探测。 |
 | `GET /api/system/health` | 受运维探测令牌保护。返回数据库、迁移、Worker、队列和对象存储就绪状态。`worker_heartbeats` 给出新鲜和过期实例数。 |
-| `GET /api/models` | 获取服务商及模型能力目录，可传 `refresh=true` 刷新。 |
+| `GET /api/models` | 读取能力目录，兼容负责人或本机模式传 `refresh=true` 刷新全部服务。 |
+| `POST /api/providers/{id}/refresh-models` | 负责人或本机工作台仅刷新指定服务，返回该服务及其模型。 |
+| `POST /api/providers/{id}/activate` | 正式站点负责人复验后启用服务器已加载的新版 TOML 配置。 |
 | `GET /api/jobs`、`GET /api/jobs/{job_id}` | 查询最近任务或单个任务及关联产物。 |
 | `POST /api/jobs` | 提交生成或编辑。同幂等键同参数返回已有任务，异参返回 409。编辑需先上传或选择参考图。 |
 | `POST /api/jobs/{job_id}/cancel` | 取消尚未领取的任务。 |
@@ -91,6 +93,68 @@
 }
 ```
 
+### 项目与我的任务（T-01 已接入）
+
+登录后进入 `/app#/tasks`，负责人可切换 `#/store`。新建使用 `POST /api/projects`，例如 `{"name":"抽纸盒","category":"家居收纳","specification":"大号","idempotency_key":"6bb2e75d-1bbb-4600-ba78-a8444a15ca81"}`。名称去首尾空格后为 1 至 200 字，类目和规格可留空。创建者加入项目并收到完善资料任务，店铺负责人保留终审权。相同请求重试会重新核权，返回同一项目和 `created:false`。异参同键返回 409。旧调用方可只传名称，无法享受请求去重。
+
+| 方法及路径 | 行为与边界 |
+|---|---|
+| `GET /api/me/tasks?view=all` | 先限定店铺和可访问项目，再取本人创建、成员或本人有未决指派的项目。负责人无关的项目仅在全店入口可见。 |
+| `GET /api/projects?view=all` | 负责人全店，运营限有效项目成员。无任何查询参数时兼容工作台，返回全部可见未归档项目。 |
+| `GET /api/projects/{id}` | 返回 `project`，含成员、待办、阻塞、动作及按版本逆序的 `timeline`。独立操作记录仍从 `GET /api/projects/{id}/timeline` 查询。 |
+| `GET /api/projects/{id}/jobs?page=1` | 负责人及有效成员可按项目 UUID 查看已有生成任务。按创建时间和编号倒序，每页 20 条，返回 `jobs`、`has_more`。历史详情根据 `has_events` 和读取权限提供任务事件，按产物权限预览、下载。仅 `can_recover` 为真且允许 `job.recover` 时可调用原任务的 `/recover`，操作时重新核权。 |
+| `PATCH /api/projects/{id}` | 可访问的运营和负责人传 `expected_version` 和至少一个名称、类目或规格字段。成员加入正文或移除查询参数也可带版本，旧调用方可省略成员操作版本。版本冲突返回 409、`current`、`current_version`、`differences` 及请求号，用户比较后决定采用服务器内容或保留本人修改再保存。 |
+| `POST /api/projects/{id}/cancel` | 负责人传 `expected_version`，取消后保留历史与已派发用量。禁止新增工作、上传、授权和审批。仍可移出成员、核对原任务、轮询或恢复保存已有响应。 |
+
+创建响应丢失时，同一新建表单按名称、类目、规格去首尾空白后的组合复用请求编号。编辑后还原仍能找回原项目及初始待办。重新进入“新建项目”会使用新编号，允许同名项目。
+
+个人和全店项目列表共用 `q`（名称、类目、规格子串）、`stage`、`member_id`、`view`、`page`（从 1 起）、`page_size`（默认 20，最大 100）。响应含 `projects`、`counts`、`total`、页码与页大小。计数与分页在同一权限和筛选快照计算。已取消、已交接和旧归档归 `history`，活跃且本人有未决事项归 `todo`，剩余归 `in_progress`。全部视图 `all` 优先待办，再按更新时间和 UUID 降序。每项含 `stage`、`pending_count`、`todo_count`、`assignee`、`next_action`、`updated_at`。账号停用或移出项目后即使是创建者也不会获得项目访问权。
+
+### 商品资料（T-06 M1）
+
+在“我的任务”打开项目的“资料输入”。`GET /api/projects/{id}` 返回同一版本的 `project.skus`、`enabled_sku_count` 和 `parameter_drafts`。下表路径均相对 `/api/projects/{id}`。负责人可访问本店项目，运营须为有效项目成员。归档项目仅可回看。所有下列请求都要带项目版本 `expected_version`，GET 放在查询参数，写入放在 JSON 正文并携带 UUID `idempotency_key`。写入使用会话 CSRF。
+
+| 方法及路径 | 输入及结果 |
+|---|---|
+| `GET /skus`、`GET /parameter-drafts` | 返回对应数组、`project_version`、`total`、`page` 和 `page_size`，按创建时间与 UUID 排序。默认从第 1 页起每页 20 条，最多 100 条。 |
+| `POST /skus` | 必填 `code`、`color`、`specification`，可填 `supplier`。新增默认启用，201 返回 `sku`。项目内同号返回 409 `sku_code_taken`，含停用编号。 |
+| `GET /skus/{sku_id}/impact` | 返回 `project_version`、`sku_id`、`parameter_draft_ids` 和 `can_disable`。M1 仅计算手工草稿引用。 |
+| `PATCH /skus/{sku_id}` | 传要修改的上述字段或布尔值 `enabled`。末个启用项不得停用，返回 409 `last_enabled_sku`。存在引用时先查看影响，再传 `acknowledge_impact:true` 确认停用，否则返回 409 `sku_referenced` 与 `impact`。重新启用沿用原 UUID。 |
+| `POST /parameter-drafts` | 追加候选，201 返回 `parameter_draft`。示例见下。只接受本项目启用且不重复的 SKU。缺单位、空来源、跨项目关联或提交文件版本均返回 422。 |
+
+```json
+{
+  "expected_version": 4,
+  "idempotency_key": "4f7f0188-b9c3-4def-8977-547ec57a3683",
+  "field_name": "长度",
+  "raw_value": "约 12 厘米",
+  "normalized_value": "120",
+  "unit": "mm",
+  "sku_ids": ["de117203-8523-4751-ba14-e4bcdc212067"],
+  "source_type": "supplier",
+  "source_ref": "供应商说明第 3 行"
+}
+```
+
+来源类别支持 `supplier`、`measured`、`manual`。保留原文空白。规范值和单位由录入者填写，无量纲可填写“无量纲”。同一 SKU、同一字段名（忽略大小写）的规范值文本或单位不同，候选的 `conflict_sku_ids` 列出重叠的 SKU。系统不自动转换单位或选择事实。T-04 提供文件版本后再开放 `POST /parameter-imports` 的 CSV/XLSX 预览、行级修正与确认，T-10 和 T-11 负责事实引用与裁决。
+
+写入成功还返回当前 `project`、本次生效的 `applied_version` 和 `replayed`。网络中断后沿用原键和正文重试，重新核权后返回原操作结果及项目现状。异参同键返回 409 `idempotency_conflict`。新请求遇到过期项目版本时返回 409 `version_conflict`、`current_version`、`current` 及 `differences`。页面保留输入，由成员核对后重新提交。
+
+### T-25 审批与指派
+
+以 `/api/projects/{id}` 为前缀，需当前项目访问权。写入使用登录会话、CSRF 和独立的 UUID `idempotency_key`。同店、同人、同操作复用该键时先核验当前权限，同参返回原结果，异参返回 409。
+
+| 接口 | 约定 |
+|---|---|
+| `POST /work-items` | 传 `kind`、项目 UUID `target_id`、项目详情的 `brief_version` 作为 `target_version` 和幂等键。项目资料复核 `project_review` 自动交负责人。补拍 `reshoot`、修改 `revision` 还需 `reason` 与在职项目成员或负责人 `assignee_id`。成功返回 201。 |
+| `POST /work-items/{work_item_id}/actions` | 传 `action`、幂等键与可选 `reason`。负责人 `approve` 或 `reject`，拒绝必填原因。指派接收人 `start` 后可 `complete`。发起人或负责人可 `withdraw` 未决事项。成功返回 200。 |
+| `GET /work-items` | 项目详情也含 `work_items`。返回冻结目标、版本、摘要、影响、发起人、处理人、状态、处理记录和 `allowed_actions`。历史按提交时间倒序。 |
+| `POST /approvals` | 限同项目已入库的 `asset`，固定版本 1。运营 `operator_review` 提交初审，负责人 `owner_adoption` 引用 `source_approval_id` 及同一目标版本，明确 `approved` 或 `rejected`。均须幂等键。初审与采纳保留独立记录。 |
+
+写入返回 `work_item_id`、`status`、`audit_id` 与 `approval`（普通指派为空）。禁止伪造审批人和摘要。越权 403，目标不属于项目或不匹配返回 409。过期决定返回 409 `target_changed`，包含 `current`、`current_version`、`differences`、原待办编号及请求号。页面核对新资料后单独决定。项目复核只更新 `reviewed_version`，不推进阶段、发放执行授权或启动制作。四类最终确认由对应业务入口接入，通用接口拒绝直接终审。
+
+`GET /api/me/tasks` 在每个项目附带最近一条本人未决 `work_item_id`。待办与 T-29 通知可定位到 `#/projects/{id}?work={work_item_id}`。通知按事件编号和接收人去重，独立维护已读状态，打开时重新校验成员权限。通知投递留待 T-29。
+
 <a id="contract-4"></a>
 
 ## 20.4 阶段推进接口
@@ -107,6 +171,8 @@
 ```
 
 进入事实成功时，响应包含 project_version、stage、evidence_snapshot_id、blockers、allowed_actions 和 timeline_event_id。进入创意需带事实确认结果，进入交付需带最终确认结果，服务端核对这些对象是否属于当前项目与生效版本。
+
+**当前联调边界**　T-01 的 `advance` 校验对象、版本和相邻阶段。浏览七步不会调用它。新项目可空资料保存。进入补拍时，服务端统计实际启用 SKU，缺少时返回 409 `stage_blocked` 和 `sku_required`，已有启用 SKU 时返回 `checklist_required`，待 T-08 接入适用模板与缺项清单。T-09 需核验同项目生效检查单才能冻结证据。后续确认步骤需接入对应领域对象，仅凭前端字段、通用审批或下载记录不能放行。T-21 仅在有效正式包交接事务中登记完成与归档。当前没有阶段成功推进或完成接口可用。
 
 <a id="contract-5"></a>
 
@@ -200,7 +266,7 @@
 | <a id="api-03"></a>T-03 | `GET /auth/session`、服务端 require_permission | 当前用户、角色、项目可用操作或 401/403 |
 | <a id="api-04"></a>T-04 | `POST /assets/{id}/versions`、`GET /assets/{id}/impact` | 版本、访问级别、可见引用和影响对象 |
 | <a id="api-05"></a>T-05 | `POST /brand-profiles/{id}/versions`、`POST /category-rules/{id}/versions` | 品牌及类目规则版本、核验状态、变更摘要 |
-| <a id="api-06"></a>T-06 | `POST /projects/{id}/skus`、`POST /projects/{id}/parameter-imports` | SKU、预览编号、错误行、来源候选。确认导入后落草稿 |
+| <a id="api-06"></a>T-06 | `POST /projects/{id}/skus`、`POST /projects/{id}/parameter-drafts` | M1 维护 SKU 与手工来源候选。M2 的 `parameter-imports` 提供预览编号、错误行和确认导入 |
 | <a id="api-07"></a>T-07 | `POST /upload-sessions`、`PUT /upload-sessions/{id}/files/{file}/parts/{part}`、`POST /upload-sessions/{id}/complete` | 已传分片、逐文件校验结果、版本或重复绑定记录 |
 | <a id="api-08"></a>T-08 | `POST /projects/{id}/evidence/check`、`POST /projects/{id}/reshoot-tasks` | 覆盖矩阵、缺口、指导、处理人与待办 |
 | <a id="api-09"></a>T-09 | `POST /evidence-items/{id}/reviews`、`POST /projects/{id}/advance` | 初审或采纳记录、冻结证据版本或缺项 |
@@ -219,7 +285,7 @@
 | <a id="api-22"></a>T-22 | `GET /models`、`POST /providers/{id}/refresh-models` | 服务商、原始模型 ID、能力、核验与授权状态 |
 | <a id="api-23"></a>T-23 | `POST /jobs`、`GET /jobs/{id}` | 项目/探索授权、尝试号、候选、费用状态 |
 | <a id="api-24"></a>T-24 | `GET /projects/{id}/impact?draft_id=…` | 命中依赖、可复用项和需重审的版本 |
-| <a id="api-25"></a>T-25 | `GET /me/tasks`、各业务确认接口共用审批服务 | 目标版本、决定、审计编号、已关闭及新待办 |
+| <a id="api-25"></a>T-25 | `GET /me/tasks`、`GET/POST /projects/{id}/work-items`、`POST /projects/{id}/work-items/{work_item_id}/actions`、各业务确认接口共用审批服务 | 目标版本、决定、审计编号、已关闭及新待办 |
 | <a id="api-26"></a>T-26 | `GET /projects/{id}/timeline`、`GET /jobs/{id}/events`、`GET /audit-events`、`GET /system/errors` | 授权范围内可按 request_id 追查的事件 |
 | <a id="api-27"></a>T-27 | 内部 reserve、settle、mark_unknown 操作 | 预算占用、数量、币种或未知状态与结算分录 |
 | <a id="api-28"></a>T-28 | `POST /billing/usage-imports`、`POST /billing/charges/{id}/reconcile` | 匹配预览、差异、证据和修正分录 |
@@ -228,13 +294,21 @@
 | <a id="api-31"></a>T-31 | `GET /health`、`GET /system/health` | 最小身份探测，登录后按权限查看依赖、队列和心跳 |
 | <a id="api-32"></a>T-32 | `POST /deletion-requests`、`POST /exports`、`GET /exports/{id}/download` | 影响范围、删除决定、受保护的内部导出任务与下载审计 |
 
+### T-22 模型目录与配置
+
+- 正式站点登录后读取目录。写入继承同源与 `X-JD-Session` 检查。运营可查看目录，不能强制刷新或启用新版。负责人启用前需在最近 15 分钟内验证过密码。未登录、无权限、服务不存在分别返回 401、403、404。
+- 目录返回 `providers`、`models`、`allowed_actions` 和 `denial_reasons`。服务摘要包括 `id`、`name`、`version`、`default_model`、`discover`、`simulation_only`、`credential_configured`、`error` 和 UTC `last_success_at`。配置待启用时只返回标识、名称、`pending=true` 和提示。目录读取失败返回 200 和该服务的安全错误，移除失效模型，保留最近成功时间。刷新权限为 `provider.refresh`。
+- 模型由 `provider_id` 与完整 `id` 定位。`declared_capabilities` 是上游声明，`manual` 标识手工授权。`modality`、`operations`、`sizes`、`qualities`、`max_count`、`async_supported` 及视频的 `durations`、`frame_rates` 描述能力。`combinations` 列出实际可选的操作、尺寸、质量、单次上限和是否需要参考图。`verified_combinations` 标明实测值，含精确张数。`terms_status`、`pricing_status` 分别显示条款和价目状态。
+- 负责人创建授权时，非法组合返回 422。视频授权在 `scope` 指定整数 `duration`（秒）与 `frame_rate`，任务提交时放在请求顶层。新任务独立检查目录、授权与条款，模型或参数非法返回 400，授权无效、越界或条款未核验及过期返回 403，配置待启用返回 409。任务公开参数仅含请求字段和 `provider_version`。已受理的同号请求按原身份和参数重放，同号异参返回 409。
+- 启用配置接口不接收地址、密钥或模型参数，返回 `provider_id` 和 `version`。重复启用同一配置沿用原版本。T-30 在设置页接入版本启用和条款价目录入。T-27 按任务配置版本、服务商、模型、操作与授权编号关联计价记录和真实结算，未知单价继续按次数和张数授权。
+
 ### T-03 已实现权限契约
 
 以下接口已经接入 T-02 的 HttpOnly 会话 Cookie 和同源 `X-JD-Session` CSRF 证明。服务端从会话读取 `user_id`、店铺角色和当前有效 `project_members`，忽略请求体中的 actor、role、approver 或 project membership 字段。正式写请求在权限中间件和领域策略中分别校验会话、CSRF、项目范围和角色。
 
 | 方法及路径 | 请求要点 | 成功结果 | 主要拒绝 |
 |---|---|---|---|
-| `POST /api/projects` | `{name}`，负责人 | `{project, allowed_actions}`，创建者自动加入项目 | 401/403 |
+| `POST /api/projects` | `{name}`，负责人或运营 | `{project, created, allowed_actions}`，创建者自动加入项目 | 401/403/409/422 |
 | `GET /api/projects` | 会话 | 负责人返回店铺项目，运营只返回 active 成员项目。可见项目的负责人及运营均获得 `job.create`、`job.cancel`、`asset.upload` 和 `authorization.read`。运营的项目管理和预算授权拒绝原因为 `owner_required`。 | 401 |
 | `POST /api/projects/{id}/members` | `{user_id}`，负责人 | `{member}`，同时写成员变更审计 | 403/404 |
 | `DELETE /api/projects/{id}/members/{user_id}` | 负责人 | `{removed:true}`，即时撤销后续对象访问 | 403/404 |

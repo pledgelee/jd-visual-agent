@@ -14,6 +14,8 @@
 | 数据与文件 | [Store](../backend/store.py)访问 PostgreSQL 和 MinIO。[本机启动器](../ops/start_generation.py)通过受限隧道注入连接配置。 |
 | 供应商 | [协议适配器目录](../backend/providers/)隔离模型发现和调用。现有图片调用和保存恢复见[生图工作台接入](engineering/model-integration.md)。 |
 
+Web 通过 `ProviderRegistry` 按服务商缓存目录。每个进程为每个服务单独计时和加锁，120 秒内复用目录，重叠刷新只请求一次。最近成功时间和错误保留至该 Web 进程退出。刷新只查询目录或读取手工配置。Worker 从 PostgreSQL 的生效版本记录重建任务原适配器，轮询与缓存恢复不查询最新目录。变更配置与授权范围见[模型接入](engineering/model-integration.md)。
+
 实施和验收状态见[项目进度](PROGRESS.md#current)。
 
 <a id="architecture"></a>
@@ -30,6 +32,7 @@ V1 后端采用模块化单体，Web 与 Worker 共享代码和数据库契约�
 | `frontend/src/api/` | 认证请求、错误处理、上传与任务轮询 | 统一 401/403/409 和 request_id 展示，不在组件中散落密钥或供应商 HTTP 调用 |
 | `backend/api/` | 认证、项目、资料、证据、事实、创意、计划、审核、交付、账单、设置路由 | 路由解析请求和权限，领域规则由 service 执行 |
 | `backend/services/` | 项目推进、审批、影响范围、预算占用、审核汇总和交付 | 事务内执行门禁与审计，避免页面自行判断最终状态 |
+| [审批与待办](../backend/work_items.py) · [项目入口](../backend/project_work.py) | 业务模块在项目事务内构造 `Workflow`，通过 `WorkItems.submit` 和 `act` 提交与决定 | 入口提供固定类型、影响、锁定目标并返回安全快照的 `load`、校验资格并落库的 `apply`。业务拒绝抛出异常并回滚，过期决定在无其他业务写入时提交失效事件后返回 409。 |
 | `backend/repositories/` | 逐步从现有 store.py 拆出的用户、项目、资产、任务、账本查询 | 继续使用当前数据库访问技术，必要拆分，不复制成第二套任务库 |
 | `backend/providers/` | 服务商与协议适配器 | 复用现有实现，新协议通过统一契约注册 |
 | `backend/workers/` | 生成、转码、排版、打包、删除和事件投递执行 | 与 Web 独立常驻，数据库持久调度，逐步整理现有 worker.py |

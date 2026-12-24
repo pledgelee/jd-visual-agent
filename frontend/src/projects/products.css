@@ -1,0 +1,32 @@
+.product-ledger .project-title { margin: 0 0 .65rem; }
+.product-ledger h3 { margin: 0; }
+.product-ledger .account-muted { font-size: .9rem; }
+.product-ledger .account-table th:last-child { width: 23%; }
+.product-ledger .account-actions { gap: .35rem; }
+.product-ledger .account-actions button { padding: .35rem .55rem; min-height: 2.2rem; }
+.product-ledger .conflict { color: #885511; }
+.product-ledger .raw-value { white-space: pre-wrap; }
+.product-fields, .product-impact {
+  padding: 1rem; background: var(--wash); border-radius: .5rem; margin-top: .8rem;
+}
+.product-fields { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .8rem; }
+.product-fields > label { min-width: 0; }
+.product-fields input { min-width: 0; }
+.product-fields .source-ref { grid-column: span 3; }
+.product-fields .account-actions, .sku-options { grid-column: 1 / -1; }
+.sku-options { border: 0; margin: 0; padding: 0; min-width: 0; }
+.sku-options legend { font-size: .9rem; }
+.sku-options label { display: inline-flex; align-items: center; margin: .55rem 1rem .25rem 0; }
+.sku-options input { width: 1rem; height: 1rem; flex-shrink: 0; }
+.product-impact p { margin: .4rem 0; font-size: .94rem; }
+@media (max-width: 900px) {
+  .product-ledger .account-table, .product-ledger tbody, .product-ledger tr { display: block; }
+  .product-ledger thead { position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden; }
+  .product-ledger tr { padding: .65rem 0; border-top: 1px solid var(--border); }
+  .product-ledger td { display: flex; padding: .28rem 0; border: 0; }
+  .product-ledger td[data-field]::before {
+    content: attr(data-field); flex: 0 0 6rem; font-size: .85rem; color: var(--muted);
+  }
+  .product-fields { grid-template-columns: minmax(0,1fr); }
+  .product-fields .source-ref { grid-column: auto; }
+}

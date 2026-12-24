@@ -5,6 +5,7 @@ BEGIN;
 GRANT USAGE ON SEQUENCE public.event_ids TO jd_visual_runtime, jd_visual_recovery;
 
 GRANT SELECT ON public.migration_history TO jd_visual_runtime;
+GRANT SELECT, INSERT ON public.provider_config_versions TO jd_visual_runtime;
 GRANT SELECT, INSERT, UPDATE ON public.generation_jobs TO jd_visual_runtime;
 GRANT SELECT (id, job_id, kind, receipt_status, attempt_no, handed_off_at,
               denial_code, denied_authorization_id, denied_image_count, denial_retry_at),
@@ -39,7 +40,14 @@ GRANT UPDATE (last_seen_at, verified_at, revoked_at) ON public.sessions TO jd_vi
 GRANT UPDATE (used_at, revoked_at)
     ON public.invitations, public.password_reset_tokens TO jd_visual_runtime;
 GRANT UPDATE (status, resolved_at) ON public.owner_transfer_requests TO jd_visual_runtime;
-GRANT SELECT, UPDATE (user_id) ON public.account_assignments TO jd_visual_runtime;
+GRANT SELECT, INSERT, UPDATE (user_id, completed_at) ON public.account_assignments TO jd_visual_runtime;
+GRANT SELECT, INSERT ON public.project_stage_events TO jd_visual_runtime;
+GRANT SELECT, INSERT, UPDATE (code, color, specification, supplier, enabled)
+    ON public.project_skus TO jd_visual_runtime;
+GRANT SELECT, INSERT ON public.product_write_receipts, public.parameter_drafts,
+    public.parameter_draft_skus TO jd_visual_runtime;
+GRANT SELECT, INSERT, UPDATE (status) ON public.work_items TO jd_visual_runtime;
+GRANT SELECT, INSERT ON public.work_item_events TO jd_visual_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.login_attempts TO jd_visual_runtime;
 
 -- The maintenance command reads the owner row, revokes credentials and appends

@@ -18,13 +18,15 @@ class ExecutionScope(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     count: int | None = Field(default=None, strict=True, ge=1, le=MAX_GENERATION_COUNT)
+    duration: int | None = Field(default=None, strict=True, gt=0)
+    frame_rate: int | None = Field(default=None, strict=True, gt=0)
     reference_asset_id: UUID | None = None
 
-    @field_validator("count", mode="before")
+    @field_validator("count", "duration", "frame_rate", mode="before")
     @classmethod
-    def count_if_supplied(cls, value):
+    def integer_if_supplied(cls, value):
         if value is None:
-            raise ValueError("count must be an integer")
+            raise ValueError("scope value must be an integer")
         return value
 
     @field_validator("reference_asset_id", mode="before")
@@ -65,6 +67,8 @@ def matches_execution_scope(authorization: dict, project_id: str | UUID | None, 
         return False
     scope = ExecutionScope.from_authorization(authorization)
     if scope is None or (scope.count is not None and scope.count != count):
+        return False
+    if scope.duration != request.get("duration") or scope.frame_rate != request.get("frame_rate"):
         return False
     reference = str(scope.reference_asset_id) if scope.reference_asset_id is not None else None
     return request.get("reference_asset_id") == reference
@@ -115,7 +119,8 @@ def require_permission(actor, action: str, resource: Any = None):
         raise PermissionDenied(403, "access_denied", "服务身份无权执行此操作", "service_identity_not_allowed")
 
     project_id = _project_id(resource)
-    project_actions = {"project.read", "job.read", "job.create", "job.cancel", "job.recover",
+    project_actions = {"project.read", "project.edit", "project.advance",
+                       "job.read", "job.create", "job.cancel", "job.recover",
                        "asset.read", "asset.download", "asset.upload", "review.submit", "delivery.download",
                        "authorization.read"}
     owner_actions = {"approval.final", "approval.adopt", "approval.budget", "approval.resolve",
@@ -129,6 +134,8 @@ def require_permission(actor, action: str, resource: Any = None):
             raise PermissionDenied(403, "project_access_denied", "当前项目不可见", "project_required")
         if actor.role != "owner" and project_id not in actor.project_ids:
             raise PermissionDenied(403, "project_access_denied", "当前项目不可见", "project_membership_required")
+    if action == "project.create" and actor.role not in ("owner", "operator"):
+        raise PermissionDenied(403, "access_denied", "当前账号无法新建项目", "role_not_allowed")
     if action == "model.read" and actor.role not in ("owner", "operator"):
         raise PermissionDenied(403, "access_denied", "当前账号无权查看模型目录", "role_not_allowed")
     return actor
@@ -144,6 +151,8 @@ def allowed_actions(actor, resource: Any = None) -> tuple[list[str], dict[str, s
     if project_id is not None and actor.role != "owner" and project_id not in actor.project_ids:
         return [], {"*": "project_membership_required"}
     actions = ["job.read", "asset.read", "asset.download", "job.recover"]
+    if resource is None and actor.role in ("owner", "operator"):
+        actions.append("project.create")
     if project_id is not None or actor.role != "owner":
         actions += ["job.create", "job.cancel", "asset.upload"]
     if actor.role == "owner":

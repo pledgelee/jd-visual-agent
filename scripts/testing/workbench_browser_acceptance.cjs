@@ -1,12 +1,14 @@
 ﻿const assert = require("node:assert/strict");
 const { randomUUID } = require("node:crypto");
 const { execFileSync } = require("node:child_process");
+const { readFileSync } = require("node:fs");
+const { setTimeout: delay } = require("node:timers/promises");
 const { createRequire } = require("node:module");
 const { join, resolve } = require("node:path");
 
 const frontendRequire = createRequire(resolve(__dirname, "../../frontend/package.json"));
 const { chromium, errors } = frontendRequire("playwright-core");
-const [, , origin, executablePath, reference, python, evidence] = process.argv;
+const [, , origin, executablePath, reference, python, evidence, scenarioName] = process.argv;
 const ownerPassword = "Workbench-Fixture-Owner-1";
 const operatorPassword = "Workbench-Fixture-Operator-1";
 const button = (page, name) => page.getByRole("button", { name, exact: true });
@@ -164,6 +166,89 @@ async function rejectedSubmission(page) {
   }
 }
 
+async function waitForJob(page, path, status) {
+  const deadline = Date.now() + 25000;
+  let job;
+  do {
+    job = await direct(page, "GET", path, 200);
+    if (job.status === status) return job;
+    await delay(250);
+  } while (Date.now() < deadline);
+  assert.fail("Expected " + status + ", got " + job.status);
+}
+
+async function projectHistory(owner, operator, member, newAccountPage) {
+  await openWorkbench(owner);
+  const project = await createProject(owner, "取消后恢复原图");
+  const path = "/api/projects/" + project;
+  await direct(owner, "POST", path + "/members", 201, { user_id: member.id });
+  const { authorization, sent } = await grant(owner, project, 2, 2);
+  const { job } = await direct(operator, "POST", "/api/jobs", 202, {
+    project_id: project, provider_id: sent.provider_id, model: sent.model, modality: sent.modality,
+    operation: sent.operation, size: sent.size, quality: sent.quality, count: 1,
+    authorization_id: authorization.id, prompt: "合成原结果", idempotency_key: randomUUID(),
+  });
+  const jobPath = "/api/jobs/" + job.id;
+  const failed = await waitForJob(operator, jobPath, "save_failed");
+  assert.equal(failed.can_recover, true);
+  assert.equal(failed.assets.length, 0);
+  const detail = await direct(owner, "GET", path, 200);
+  await direct(owner, "POST", path + "/cancel", 200, { expected_version: detail.project.version });
+  execFileSync(python, ["-B", "-m", "scripts.testing.workbench_browser_acceptance", "--restore-private"]);
+  await operator.context().close();
+  const page = await newAccountPage({ width: 375, height: 900 });
+  await login(page, "operator", operatorPassword, "operator");
+  const operatorProjects = await direct(page, "GET", "/api/projects", 200);
+  assert.deepEqual(operatorProjects.projects, []);
+  await page.getByRole("button", { name: /历史.*1/ }).click();
+  const list = await observe(page, "GET", path + "/jobs", () => page.getByText("取消后恢复原图", { exact: true }).click());
+  assert.deepEqual((await list.json()).jobs.map(j => [j.id, j.status, j.can_recover]), [[job.id, "save_failed", true]]);
+  await page.getByRole("heading", { name: "取消后恢复原图" }).waitFor();
+  const history = page.getByRole("region", { name: "生成任务记录" });
+  assert.equal(await history.count(), 1, "cancelled project detail must offer existing job history");
+  const row = history.getByRole("listitem").filter({ hasText: job.id });
+  await row.getByText("保存待恢复", { exact: true }).waitFor();
+  const recover = button(row, "恢复保存已有结果");
+  assert(await recover.isEnabled());
+  assert.equal(await row.getByRole("link", { name: "任务事件" }).getAttribute("href"), "#/jobs/" + job.id + "/events");
+  assert.equal(await page.getByRole("button", { name: /提交生成|创建授权|继续修改|取消排队|上传/ }).count(), 0);
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await capture(page, "cancelled-before-recovery");
+  const result = await mutation(page, jobPath + "/recover", () => recover.click(), 200);
+  assert.equal((await result.json()).action, "save_existing_response");
+  const saved = await waitForJob(page, jobPath, "succeeded");
+  await button(history, "刷新任务").click();
+  await row.getByText("已完成", { exact: true }).waitFor();
+  assert.equal(await recover.count(), 0);
+  assert.equal(saved.id, job.id);
+  assert.equal(saved.remote_id, failed.remote_id);
+  assert.deepEqual(saved.usage, failed.usage);
+  assert.equal(saved.assets.length, 1);
+  await row.getByRole("img").evaluate(image => image.decode());
+  const download = row.getByRole("link", { name: "下载原图" });
+  const href = await download.getAttribute("href");
+  assert.equal(href, saved.assets[0].url + "?download=true");
+  await checkDownload(page, download);
+  const [file] = await Promise.all([page.waitForEvent("download"), download.click()]);
+  assert.deepEqual(readFileSync(await file.path()), readFileSync(reference));
+  await capture(page, "cancelled-after-recovery");
+  await observe(page, "GET", jobPath + "/events", () => row.getByRole("link", { name: "任务事件" }).click());
+  await page.goBack();
+  await download.waitFor();
+  const selector = await observe(owner, "GET", "/api/projects", () => openWorkbench(owner));
+  assert.deepEqual((await selector.json()).projects, []);
+  assert.deepEqual(await readProjectOptions(owner), ["请选择项目"]);
+  await direct(owner, "DELETE", path + "/members/" + member.id, 200);
+  await observe(page, "GET", path + "/jobs", () => button(history, "刷新任务").click(), 403);
+  await page.getByRole("alert").waitFor();
+  assert.equal(await history.count(), 0);
+  await direct(page, "POST", jobPath + "/recover", 403);
+  await direct(page, "GET", href, 404);
+  await direct(page, "GET", jobPath + "/events", 403);
+  assert.equal((await direct(page, "GET", "/api/me/tasks?view=history", 200)).total, 0);
+  console.log("Edge", page.context().browser().version(), "history: fresh member session recovered the original job, downloaded matching PNG, opened events, then lost access upon removal.");
+}
+
 async function scenario(browser) {
   const pageErrors = [];
   async function newAccountPage(viewport) {
@@ -184,6 +269,7 @@ async function scenario(browser) {
   await field(owner, "再次输入新密码").fill(ownerPassword);
   await mutation(owner, "/api/setup", () => button(owner, "创建店铺").click(), 200);
   await login(owner, "owner", ownerPassword, "owner");
+  await owner.getByRole("link", { name: "账号设置" }).click();
   await field(owner, "登录名").fill("operator");
   await field(owner, "显示名").fill("测试运营");
   const invite = await mutation(owner, "/api/members", () => button(owner, "创建邀请").click(), 200);
@@ -197,17 +283,46 @@ async function scenario(browser) {
   await mutation(operator, "/api/invitations/accept", () => button(operator, "激活账号").click(), 200);
   await login(operator, "operator", operatorPassword, "operator");
 
+  if (scenarioName === "history") {
+    await projectHistory(owner, operator, member, newAccountPage);
+    assert.deepEqual(pageErrors, []);
+    return;
+  }
+
   await openWorkbench(owner);
+  assert.deepEqual(await field(owner, "媒体类型").locator("option").allTextContents(), ["图片"]);
+  assert.match(await owner.locator("#modelHint").textContent(), /已验证/);
+  assert.match(await owner.locator("#modelHint").textContent(), /价目未知/);
+  assert.match(await owner.locator("#modelHint").textContent(), /条款已核验/);
+  await field(owner, "模型").selectOption("same-id");
+  assert.match(await owner.locator("#modelHint").textContent(), /配置组合待验证/);
+  assert.equal(await field(owner, "质量").inputValue(), "medium");
+  assert.equal(await field(owner, "张数").locator("option").count(), 1);
+  await field(owner, "服务商").selectOption("qa-simulated");
+  await field(owner, "模型").selectOption("same-id");
+  assert.equal(await field(owner, "质量").inputValue(), "low");
+  const refreshed = await mutation(owner, "/api/providers/qa-simulated/refresh-models",
+    () => button(owner, "刷新目录").click(), 200);
+  assert.equal((await refreshed.json()).providers.length, 1);
+  await owner.locator("#refreshModels:enabled").waitFor();
+  assert.equal(await field(owner, "模型").inputValue(), "same-id");
+  await field(owner, "服务商").selectOption("qa-authorized");
+  await field(owner, "模型").selectOption("qa-authorized-model");
+  await field(owner, "质量").selectOption("low");
+  await capture(owner, "provider-capabilities");
+  console.log("T-22 Edge: scoped refresh, same ID in two services, terms, unknown price and parameter limits.");
   assert.deepEqual(await readProjectOptions(owner), ["请选择项目"]);
   const joined = await createProject(owner, "已加入项目");
   const other = await createProject(owner, "负责人专用项目");
   const { authorization: otherGrant, sent: otherApproval } = await grant(owner, other, 1, 1);
   assert.deepEqual((await readProjectOptions(owner)).sort(), ["已加入项目", "负责人专用项目", "请选择项目"].sort());
   await openWorkbench(operator);
-  await operator.getByText("当前账号尚未加入可访问项目。").waitFor();
+  assert.equal(await button(operator, "刷新目录").count(), 0);
+  await direct(operator, "POST", "/api/providers/qa-authorized/refresh-models", 403);
+  await operator.getByText("请创建一个项目。").waitFor();
   assert.deepEqual(await readProjectOptions(operator), ["请选择项目"]);
   assert.equal(await operator.getByRole("link", { name: "项目时间线", exact: true }).count(), 0);
-  assert.equal(await button(operator, "创建项目").count(), 0);
+  assert(await button(operator, "创建项目").isVisible());
   await direct(owner, "POST", `/api/projects/${joined}/members`, 201, { user_id: member.id });
   await openWorkbench(operator);
   assert.deepEqual(await readProjectOptions(operator), ["请选择项目", "已加入项目"]);

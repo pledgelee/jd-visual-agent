@@ -1,14 +1,14 @@
 # 京东新品视觉智能体｜新会话交接
 
-**2026-12-23 · 当前阶段为项目初始化完成，下一项建议从 M0 的 GitHub #1 开始。**
+**2026-12-24 · 首批运行、审计和账号权限代码已合入，T-01 项目与我的任务正在实施。**
 
-> 请先读 `docs/HANDOFF.md` 和根目录 `AGENTS.md`，核对分支、工单和运行状态。若 #1 可领取，按 T-31 在隔离环境使用模拟供应商验证 Web 与 Worker 独立重启和任务恢复。
+> 请先读 `docs/HANDOFF.md` 和根目录 `AGENTS.md`，核对分支、工单和运行状态。首批代码由 PR #35 合入 `main`，合并提交为 `6f103a9`。T-26、T-02、T-03 的验收已回写 GitHub，T-31 保留目标环境验收。 [集成 PR](https://github.com/pledgelee/jd-visual-agent/pull/35)
 
 ## 当前工作现场
 
 - 本机开发环境为 Windows PowerShell，应用使用 Python 3.12 和 `.venv`。
 - 仓库为 [pledgelee/jd-visual-agent](https://github.com/pledgelee/jd-visual-agent)，初始化提交为 [6652275](https://github.com/pledgelee/jd-visual-agent/commit/6652275fda9385f9bd781241315bcb313c9ddec9)。开工前以当前分支、工作区和工单状态为准。
-- [进度文档](PROGRESS.md)记录工单状态和验证基线。[#1 · T-31 运行与恢复](https://github.com/pledgelee/jd-visual-agent/issues/1) 和 [#2 · T-26 事件记录](https://github.com/pledgelee/jd-visual-agent/issues/2) 是 M0 的起点。
+- [进度文档](PROGRESS.md)记录工单与验证基线。[#5 · T-01 真实项目与我的任务](https://github.com/pledgelee/jd-visual-agent/issues/5) 的前置工单已关闭，开发使用独立工作树。[#1 · T-31 运行与恢复](https://github.com/pledgelee/jd-visual-agent/issues/1) 继续跟踪目标环境、双设备和正式存储验收。
 
 ## 读什么
 
@@ -20,16 +20,16 @@
 
 | 位置 | 目前能做什么 | 接手时注意什么 |
 |---|---|---|
-| [七步原型](京东新品视觉智能体-V1产品原型.html) | 浏览器模拟任务、审批、修改和 ZIP | 数据在本机浏览器。真实用户、项目审批、正式包与运营交接仍待开发 |
-| [应用入口](../backend/app.py) 和 [Worker](../backend/worker.py) | FastAPI 启动时创建后台线程，Worker 另有独立入口 | 独立部署时需处理应用内线程，避免重复启动。当前健康探测只返回服务身份，全局会话令牌尚未实现用户登录 |
-| [任务与存储](../backend/store.py) | PostgreSQL 已有 generation_jobs 和 generation_assets，含幂等、领取租约与恢复。MinIO 保存产物 | 保留历史 ID、上游编号、计费证据和文件引用。当前使用一个公开可读桶，正式隔离完成前请勿上传内部原件 |
+| [七步原型](京东新品视觉智能体-V1产品原型.html) | 浏览器模拟任务、审批、修改和 ZIP | 真实账号功能已合入主分支。项目领域、正式包与运营交接仍待开发 |
+| [应用入口](../backend/app.py) 和 [Worker](../backend/worker.py) | 正式模式使用独立进程、真实账号和受限就绪诊断 | 独立重启、故障恢复、角色权限及会话到期已通过隔离验收。目标主机的部署和长期运行待验 |
+| [任务与存储](../backend/store.py) | PostgreSQL 任务幂等、派发回执、租约与恢复。S3 公私分路 | 隔离恢复演练保留了原任务、上游编号和文件引用。正式私有桶及旧产物访问需要现场核验 |
 | [模型工作台](../frontend/generation.html)和[服务商配置](../config/providers.toml) | OMYAI 曾发现 7 个图片模型。一个组合已验证文生图和参考图编辑，生成和编辑结果均已保存 | 真实调用计费。编辑上游与本地保存分段验证成功，完整长请求稳定性待验。视频服务仍待接入 |
 
-**优先排查常驻退出。** 之前在代理执行环境中，Uvicorn、Hypercorn 和独立标准 HTTP 服务都曾启动后退出，部分退出码为 1，缺少异常栈。曾有后台启动被自动审批拦截，前台启动也出现中断。根因未确认。最近一次检查本机 8765 端口未发现监听进程。入口已有连接提示与重试，持续运行仍需验证。
+**当前验证基线。** 集成提交 `6e3b941` 通过 115 项应用测试、9 项启动器测试、三套 HTTPS Edge 验收、空库与旧库迁移和受限角色验证。进程恢复和协调备份恢复使用隔离 PostgreSQL、S3Proxy 和合成供应商，恢复未增加供应商调用。 [复跑命令](../scripts/testing/README.md)
 
 **保留两笔已计费无成图记录。** 在受控任务库内按 `uncertain` 和原上游编号核对编辑任务及计费证据。已有缓存时仅恢复保存，异步任务沿原上游编号查询。结果未明的原请求禁止重放，新付费调用须落在已批准用途与上限内。
 
-**环境与凭据。** 现有数据库和对象存储已部署。Windows 开发访问使用当前用户配置与 DPAPI，连接项模板见 [middleware.example.json](../config/middleware.example.json)。本机受限隧道只负责转发，正式主机部署需要对应的运维权限。不要把本机凭据、回复缓存、账单明细或真实素材带入 Git、工单或聊天。
+**环境与凭据。** 2026-12-24 用受限隧道通过 PostgreSQL 17.12 只读查询、MinIO 列表和控制台 HTTP 200 检查。部署、重启及正式 TLS 验收需要暂存环境的受控运维入口。Windows 开发访问使用当前用户配置与 DPAPI。凭据、回复缓存、账单明细及真实素材保留在受控位置。 [连接模板](../config/middleware.example.json) · [部署说明](../deploy/README.md)
 
 ## 接手检查与验证
 
@@ -54,4 +54,4 @@ python -X utf8 -B scripts/docs/check_docs.py
 
 ## 下一步
 
-若新会话收到“继续开发”且 #1 仍可领取，先按 [T-31](PRD.md#t-31) 在隔离测试配置中，用模拟供应商投递一条任务。分别重启 Web 与 Worker，记录原任务号、提交次数、产物摘要和账目，按 AC-35、AC-43 验证恢复，确保同一次生成只提交一次。
+先接续 [T-01](PRD.md#t-01) 的项目创建、成员隔离、真实待办和七步流程入口。验收完成后并行启动 T-06 与 T-25。暂存入口可用后，按 T-31 验证实际 TLS、私有存储、独立重启及双设备恢复，记录任务编号、调用次数、产物摘要和恢复结果。

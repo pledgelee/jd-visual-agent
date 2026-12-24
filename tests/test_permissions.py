@@ -1,5 +1,6 @@
 """T-03 permission and execution authorization seams."""
 
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -29,7 +30,7 @@ from scripts.testing.t31_provider import RecordingProvider, image_bytes
 SITE = "https://permissions.example.test"
 OWNER_PASSWORD = "owner-password"
 PROVIDER = ProviderConfig("permissions-fixture", "Fixture", "https://permissions.invalid",
-                          "permissions_fixture", "UNUSED_FIXTURE_KEY")
+                          "permissions_fixture", "UNUSED_FIXTURE_KEY", terms_status="verified")
 
 
 class PermissionProvider(RecordingProvider):
@@ -41,7 +42,7 @@ class PermissionProvider(RecordingProvider):
 
 
 @unittest.skipUnless(os.environ.get("JD_QA_ROOT"), "requires scripts/testing/local_services.py")
-class PermissionApiTests(unittest.TestCase):
+class ProjectApiFixture(unittest.TestCase):
     def setUp(self):
         self.schema = "permissions_" + uuid4().hex
         self.env = patch.dict(os.environ, {
@@ -97,6 +98,13 @@ class PermissionApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()["project"]["id"]
 
+
+class PermissionApiTests(ProjectApiFixture):
+    def setUp(self):
+        self.enterContext(patch.dict("backend.providers.registry.ADAPTERS", {PROVIDER.adapter: PermissionProvider}))
+        self.enterContext(patch("backend.app.load_providers", return_value=[PROVIDER]))
+        super().setUp()
+
     def generation(self):
         directory = tempfile.TemporaryDirectory(dir=os.environ["JD_QA_ROOT"])
         self.addCleanup(directory.cleanup)
@@ -134,7 +142,10 @@ class PermissionApiTests(unittest.TestCase):
                 "prompt": "synthetic", "size": "1024x1024", "quality": "low", "count": 1, **overrides}
 
     def queue(self, payload, project):
+        version = self.store.execution_authorization(payload["authorization_id"])[0]["provider_version_id"]
         return self.store.create_job({
+            "provider_version_id": version, "provider_version": 1,
+            "model_snapshot": vars(PermissionProvider(PROVIDER).list_models()[0]),
             **payload, "project_id_uuid": project, "provider_base_url": PROVIDER.base_url, "adapter": PROVIDER.adapter,
         }, str(uuid4()), "fixture")[0]
 
@@ -321,6 +332,138 @@ class PermissionApiTests(unittest.TestCase):
         owner = self.new_client()
         self.login(owner, "owner", OWNER_PASSWORD)
         return owner
+
+    def test_project_job_history_pages_only_linked_jobs_and_rechecks_membership(self):
+        project = self.project()
+        url = "/api/projects/" + project
+        member, uid = self.operator()
+        self.assertEqual(member.get(url + "/jobs").status_code, 403)
+        self.assertEqual(self.owner.post(url + "/members", json={"user_id": uid}).status_code, 201)
+        payload = self.job_input(project, self.grant(project))
+        ids = {self.queue(payload, project)["id"] for _ in range(21)}
+        self.store.create_job({"project_id": project}, str(uuid4()), "legacy-same-text")
+        other = self.project("其他项目")
+        self.queue(self.job_input(other, self.grant(other)), other)
+        self.assertEqual(self.owner.post(url + "/cancel", json={"expected_version": 2}).status_code, 200)
+        for client in (member, self.owner):
+            pages = [client.get(url + "/jobs", params={"page": i}).json() for i in (1, 2)]
+            self.assertEqual([p["has_more"] for p in pages], [True, False])
+            rows = pages[0]["jobs"] + pages[1]["jobs"]
+            self.assertCountEqual([row["id"] for row in rows], ids)
+            for row in rows:
+                self.assertEqual(row["status"], "cancelled")
+                self.assertFalse(row["can_recover"])
+                self.assertNotIn("job.create", row["allowed_actions"])
+                self.assertNotIn("request", row)
+        self.assertEqual(self.owner.delete(url + "/members/" + uid).status_code, 200)
+        self.assertEqual(member.get(url + "/jobs").status_code, 403)
+        self.assertEqual(member.post(f"/api/jobs/{next(iter(ids))}/recover").status_code, 403)
+
+    def test_cancel_project_preserves_dispatched_usage_and_recovery_but_stops_new_work(self):
+        worker, provider = self.generation()
+        self.enterContext(patch.dict(os.environ, {"JD_GENERATION_DATA": str(worker.data_dir)}))
+        owner = self.new_owner_client()
+        project = self.project()
+        url = "/api/projects/" + project
+        grant = self.grant(project)
+        original = self.job_input(project, grant, idempotency_key=str(uuid4()))
+        job = owner.post("/api/jobs", json=original).json()["job"]["id"]
+        with patch.object(self.store, "save_asset", side_effect=StorageUnavailable("synthetic outage")):
+            self.assertTrue(worker.run_once())
+        self.assertEqual(self.store.job(job)["status"], "save_failed")
+        queued = owner.post("/api/jobs", json={**original, "idempotency_key": str(uuid4())}).json()["job"]["id"]
+        self.assertEqual(owner.post(url + "/cancel", json={"expected_version": 1}).status_code, 200)
+        self.assertEqual(self.store.job(queued)["status"], "cancelled")
+        jobs = owner.get(url + "/jobs").json()["jobs"]
+        self.assertEqual([(j["id"], j["can_recover"]) for j in jobs], [(queued, False), (job, True)])
+        self.assertIn("job.recover", jobs[1]["allowed_actions"])
+        self.assertTrue(jobs[1]["has_events"])
+        self.assertEqual(owner.get("/api/projects").json()["projects"], [])
+        self.assertEqual(owner.get(url).json()["project"]["status"], "cancelled")
+        self.assertEqual(owner.post(url + "/authorizations", json=self.grant_input()).status_code, 409)
+        self.assertEqual(owner.post("/api/assets?project_id=" + project, content=image_bytes(),
+                                    headers={"Content-Type": "image/png"}).status_code, 409)
+        self.assertEqual(owner.post("/api/jobs", json={**original, "idempotency_key": str(uuid4())}).status_code, 409)
+        self.assertFalse(owner.post("/api/jobs", json=original).json()["created"])
+        self.assertEqual(owner.post(f"/api/jobs/{job}/recover").status_code, 200)
+        self.assertTrue(worker.run_once())
+        self.assertFalse(worker.run_once())
+        self.assertEqual(self.store.job(job)["status"], "succeeded")
+        recovered = owner.get(url + "/jobs").json()["jobs"][1]
+        self.assertEqual(recovered["id"], job)
+        self.assertFalse(recovered["can_recover"])
+        self.assertEqual(len(recovered["assets"]), 1)
+        self.assertCountEqual(recovered["assets"][0]["allowed_actions"], ["asset.read", "asset.download"])
+        self.assertEqual(owner.get(recovered["assets"][0]["url"] + "?download=true").content, image_bytes())
+        self.assertEqual(len(provider.log.read_text().splitlines()), 1)
+        self.assertEqual(owner.get(url + "/authorizations").json()["authorizations"][0]["used_calls"], 1)
+
+    def test_project_cancel_after_reservation_releases_quota_before_provider(self):
+        worker, provider = self.generation()
+        owner = self.new_owner_client()
+        project = self.project()
+        grant = self.grant(project)
+        response = owner.post("/api/jobs", json=self.job_input(project, grant, idempotency_key=str(uuid4())))
+        job = response.json()["job"]["id"]
+        begin = self.store.begin_job_dispatch
+
+        def cancel(*args):
+            dispatch = begin(*args)
+            self.assertEqual(owner.post(f"/api/projects/{project}/cancel", json={"expected_version": 1}).status_code, 200)
+            return dispatch
+
+        with patch.object(self.store, "begin_job_dispatch", side_effect=cancel):
+            self.assertTrue(worker.run_once())
+        self.assertFalse(provider.log.exists())
+        self.assertFalse(self.store.job(job)["authorization_consumed"])
+        self.assertEqual(owner.get(f"/api/projects/{project}/authorizations").json()["authorizations"][0]["used_calls"], 0)
+
+    def test_cancellation_orders_against_provider_evidence_commit(self):
+        worker, provider = self.generation()
+        owner = self.new_owner_client()
+        database = self.store.database
+        handoff = self.store.dispatch_handoff
+        for cancel_first in (True, False):
+            project = self.project()
+            grant = self.grant(project)
+            job = owner.post("/api/jobs", json=self.job_input(
+                project, grant, idempotency_key=str(uuid4()))).json()["job"]["id"]
+            cancellations = []
+
+            def cancel():
+                cancellations.append(owner.post(f"/api/projects/{project}/cancel",
+                                                 json={"expected_version": 1}).status_code)
+
+            @contextmanager
+            def evidence_connection():
+                # The Worker holds the dispatch fence. A separate API transaction
+                # commits immediately before or after the handoff evidence.
+                with database() as connection:
+                    if cancel_first:
+                        cancel()
+                    yield connection
+                if not cancel_first:
+                    cancel()
+
+            @contextmanager
+            def intercept(*args, **kwargs):
+                with handoff(*args, **kwargs) as enter:
+                    def submit():
+                        with patch.object(self.store, "database", evidence_connection):
+                            enter()
+                    yield submit
+
+            with patch.object(self.store, "dispatch_handoff", intercept):
+                self.assertTrue(worker.run_once())
+            self.assertEqual(cancellations, [200])
+            with database() as connection, connection.cursor() as cursor:
+                cursor.execute("""SELECT handed_off_at IS NOT NULL,denial_code IS NOT NULL
+                    FROM generation_provider_attempts WHERE job_id=%s""", (job,))
+                self.assertEqual(cursor.fetchone(), (not cancel_first, cancel_first))
+            self.assertEqual(self.store.job(job)["status"], "failed" if cancel_first else "succeeded")
+            self.assertEqual(self.store.job(job)["authorization_consumed"], not cancel_first)
+            self.assertEqual(len(provider.log.read_text().splitlines()) if provider.log.exists() else 0,
+                             0 if cancel_first else 1)
 
     def test_job_authorization_denials_are_audited_in_request_scope(self):
         _, provider = self.generation()
@@ -1003,20 +1146,25 @@ class PermissionApiTests(unittest.TestCase):
         project = self.project()
         operator, operator_id = self.operator()
         self.assertEqual(self.owner.post(f"/api/projects/{project}/members", json={"user_id": operator_id}).status_code, 201)
-        target = str(uuid4())
+        self.generation()
+        upload = operator.post(f"/api/assets?project_id={project}", content=image_bytes())
+        self.assertEqual(upload.status_code, 201, upload.text)
+        target = upload.json()["id"]
         review = operator.post(f"/api/projects/{project}/approvals", json={
             "approval_type": "operator_review", "target_type": "asset", "target_id": target,
-            "target_version": 1,
+            "target_version": 1, "idempotency_key": str(uuid4()),
         })
         self.assertEqual(review.status_code, 201, review.text)
         review_id = review.json()["approval"]["id"]
         adopted = self.owner.post(f"/api/projects/{project}/approvals", json={
             "approval_type": "owner_adoption", "target_type": "asset", "target_id": target,
+            "idempotency_key": str(uuid4()),
             "target_version": 1, "source_approval_id": review_id, "decision": "approved",
         })
         self.assertEqual(adopted.status_code, 201, adopted.text)
         forged = self.owner.post(f"/api/projects/{project}/approvals", json={
             "approval_type": "owner_adoption", "target_type": "asset", "target_id": str(uuid4()),
+            "idempotency_key": str(uuid4()),
             "target_version": 1, "source_approval_id": review_id, "decision": "approved",
         })
         self.assertEqual(forged.status_code, 409)

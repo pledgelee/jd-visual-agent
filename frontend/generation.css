@@ -25,6 +25,8 @@ textarea{resize:vertical;min-height:140px}
 .label-row{display:flex;justify-content:space-between;align-items:end;margin-top:16px}.label-row label{margin:0}
 .text-button{border:0;background:transparent;color:var(--green);padding:0;font-size:12px;text-decoration:underline;text-underline-offset:3px}
 .hint{font-size:11px;color:var(--muted);line-height:1.75;margin-top:6px;overflow-wrap:anywhere}
+.capabilities{margin-top:10px;padding:10px 12px;border-radius:8px;font-size:12px;line-height:1.8;white-space:pre-line;background:#eef5f0;color:#25543e}
+.capabilities.blocked{background:#fff3e5;color:#844c1d}
 .billing{font-size:12px;line-height:1.8;color:#80521f;background:#fff7e9;border:1px solid #eedcbd;border-radius:9px;padding:12px;margin:20px 0 15px}
 .button{background:#fff;border:1px solid var(--line);border-radius:9px;padding:10px 14px;font-weight:600;font-size:12px;text-decoration:none;display:inline-block}
 .button:hover{border-color:#8eae9a}.button.primary{background:var(--green);color:white;border-color:var(--green)}

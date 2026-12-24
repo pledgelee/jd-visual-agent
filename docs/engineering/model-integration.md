@@ -98,9 +98,14 @@ models = ["provider-confirmed-model"]
 sizes = ["1024x1024"]
 qualities = ["low"]
 operations = ["generate", "edit"]
+max_count = 2
+terms_status = "unverified"
+pricing_status = "unknown"
 ```
 
-自动发现依据返回的 `supported_endpoint_types` 识别图片能力。供应商目录缺少能力标记时，`models` 显式列出已确认支持的完整模型 ID。设置 `discover = false` 使用显式目录。
+自动发现要求当前令牌目录返回完整 ID 并声明 `image-generation`。缺少能力标记时只采纳 `models` 显式列出的可见模型。上游声明其他类型、未返回该 ID 或刷新失败时，不从本地补回模型。目录连接与读取超时各至多 20 秒。
+
+对没有发现接口的服务，将 `discover` 设为 `false`，在 `models` 写完整 ID，并在相应的 `[providers.model_options."模型ID"]` 加入 `manual_authorized = true`。此标记由部署人员核实该密钥权限后录入。工作台会标示手工授权，加载手工目录仅检查本机密钥可读。正式调用仍需有效条款和明确授权。
 
 单个模型的尺寸、质量和操作能力可覆盖服务商默认值。
 
@@ -109,7 +114,18 @@ operations = ["generate", "edit"]
 sizes = ["1024x1024", "1536x1024"]
 qualities = ["low", "high"]
 operations = ["generate"]
+combinations = [
+    { operation = "generate", size = "1024x1024", quality = "low", max_count = 2 },
+    { operation = "generate", size = "1536x1024", quality = "high", max_count = 1 },
+]
+verified_combinations = []
 ```
+
+省略 `combinations` 时按已配置的操作、尺寸、质量组合，单次最多 4 张，编辑必须提供一张参考图。实测后逐条登记 `verified_combinations`，每条含 `operation`、`size`、`quality` 和实际 `count`。默认配置只记录第 4 节的两条实测组合。不要通过重复付费验证补记录。
+
+条款和价目可标记为 `verified` 或 `expired`，未核验分别用 `unverified` 和 `unknown`。条款有截止时间时使用带时区的 ISO 8601 字符串 `terms_valid_until`。正式站点阻止条款未核验或已过期的付费调用。未知单价按负责人批准的次数和张数执行。
+
+首个版本由服务器首次使用时登记。修改受控 TOML、重启 Web 和 Worker 后，正式站点需负责人核对并通过[配置启用接口](../API.md#api-22)启用，随后重新批准新调用。本机独立模式自动应用本机文件。更换服务地址时为新端点设置独立密钥引用，并为未完成任务保留原引用及适配器。历史任务只保存引用，覆盖同名环境变量无法找回旧密钥。
 
 ### 新增视频或其他协议
 
@@ -117,7 +133,7 @@ operations = ["generate"]
 
 异步调用返回 `pending` 和 `remote_id`，Worker 保存编号并继续轮询。已提交任务保留编号，恢复时轮询原任务。结果采用 URL 或 base64 输出，由媒体层保存 MP4、WebM 或图片。
 
-已预留 image/video 能力类型、异步任务和视频显示、下载路径。未来视频服务还需根据其协议加入时长、帧率等参数及对应校验。本轮已实现的具体协议适配器为 `openai_images`，视频供应商待提供和接入。
+视频适配器在 `ModelInfo` 声明 `durations`、`frame_rates` 和 `async_supported`，收到的 `GenerationRequest` 包含 `duration` 和 `frame_rate`。缺少时长或帧率的模型不会出现在目录。当前仅接入 `openai_images`，尚无真实视频服务。
 
 ## 6. 任务状态与避免重复提交
 

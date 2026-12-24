@@ -33,13 +33,18 @@
     <h2 id="generationTitle">生成设置</h2>
     <form id="generationForm">
      <label for="provider">服务商</label><select id="provider" required></select>
+     <p id="directoryHint" class="hint" role="status"></p>
      <label for="modality">媒体类型</label><select id="modality"><option value="image">图片</option></select>
      <div class="label-row"><label for="model">模型</label><button id="refreshModels" type="button" class="text-button">刷新目录</button></div>
      <select id="model" aria-label="模型" required></select>
-     <p id="modelHint" class="hint"></p>
+     <p id="modelHint" class="capabilities" role="status"></p>
      <label for="operation">生成方式</label><select id="operation"><option value="generate">文字生图</option><option value="edit">参考图编辑</option></select>
      <div class="two-fields"><div><label for="size">尺寸</label><select id="size"></select></div><div><label for="quality">质量</label><select id="quality"></select></div></div>
-     <label for="count">张数</label><select id="count"><option value="1">1 张</option><option value="2">2 张</option><option value="3">3 张</option><option value="4">4 张</option></select>
+     <div id="videoOptions" class="two-fields" hidden>
+      <label>时长（秒）<select id="duration"></select></label>
+      <label>帧率（帧/秒）<select id="frameRate"></select></label>
+     </div>
+     <label for="count">张数</label><select id="count" required></select>
      <div id="referenceArea" hidden><label>参考图<input id="referenceFile" type="file" accept="image/png,image/jpeg,image/webp" aria-describedby="referenceHint" disabled></label><div id="referencePreview" class="reference-preview" hidden><img id="referenceImage" alt="当前参考图"><span id="referenceLabel"></span><button id="clearReference" type="button" class="text-button">移除</button></div><p id="referenceHint" class="hint"></p></div>
      <label>画面要求<textarea id="prompt" rows="7" maxlength="12000" placeholder="描述商品、场景、构图和光线。编辑时写清需要修改和保留的内容。" required></textarea></label>
     </form>

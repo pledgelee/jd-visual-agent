@@ -67,7 +67,22 @@ def login(client, password, expected=200):
 
 def check_accounts(recovery_env):
     setup_code = uuid4().hex + uuid4().hex
+    provider_config = Path(os.environ["JD_QA_ROOT"]) / "deployment.toml"
+    provider_config.write_text("""
+[[providers]]
+id = "fixture-provider"
+name = "Fixture"
+base_url = "https://127.0.0.1:1"
+adapter = "openai_images"
+api_key_env = "FIXTURE_ONLY"
+discover = false
+terms_status = "verified"
+models = ["fixture-model"]
+[providers.model_options."fixture-model"]
+manual_authorized = true
+""", encoding="utf-8")
     config = {"JD_RUNTIME_MODE": "server", "JD_PUBLIC_ORIGIN": ORIGIN,
+              "JD_PROVIDER_CONFIG": str(provider_config), "FIXTURE_ONLY": uuid4().hex,
               "JD_SETUP_CODE": setup_code, "JD_HEALTH_TOKEN": uuid4().hex}
     with (
         patch.dict(os.environ, config),
@@ -95,21 +110,45 @@ def check_accounts(recovery_env):
             "username": "operator", "password": "fixture-member-password",
         })
         operator_headers = {"X-JD-Session": operator_identity["csrf_token"]}
-        target_id = str(uuid4())
-        review = checked_json(operator.post(f"/api/projects/{project['id']}/approvals", headers=operator_headers,
-                                            json={"approval_type": "operator_review", "target_type": "asset",
-                                                  "target_id": target_id, "target_version": 1}), 201)
-        checked_json(owner.post(f"/api/projects/{project['id']}/approvals", headers=headers, json={
-            "approval_type": "owner_adoption", "target_type": "asset", "target_id": target_id,
-            "target_version": 1, "source_approval_id": review["approval"]["id"], "decision": "approved",
+        draft = checked_json(operator.post("/api/projects", headers=operator_headers,
+                              json={"name": "运营草稿", "idempotency_key": str(uuid4())}), 201)["project"]
+        draft_path = f"/api/projects/{draft['id']}"
+        submitted = checked_json(operator.post(draft_path + "/work-items", headers=operator_headers, json={
+            "kind": "project_review", "target_id": draft["id"], "target_version": 1,
+            "reason": "核对项目资料", "idempotency_key": str(uuid4()),
         }), 201)
+        checked_json(owner.post(draft_path + "/work-items/" + submitted["work_item_id"] + "/actions",
+                                headers=headers, json={"action": "approve", "idempotency_key": str(uuid4())}))
+        checked_json(operator.patch(draft_path, headers=operator_headers,
+                                    json={"category": "合成类目", "expected_version": 1}))
+        sku = checked_json(operator.post(draft_path + "/skus", headers=operator_headers, json={
+            "expected_version": 2, "idempotency_key": str(uuid4()), "code": "S1",
+            "color": "蓝", "specification": "大号"}), 201)["sku"]
+        item = draft_path + "/skus/" + sku["id"]
+        checked_json(operator.patch(item, headers=operator_headers, json={
+            "expected_version": 3, "idempotency_key": str(uuid4()), "color": "浅蓝"}))
+        source = checked_json(operator.post(draft_path + "/parameter-drafts", headers=operator_headers, json={
+            "expected_version": 4, "idempotency_key": str(uuid4()), "field_name": "长度", "unit": "mm",
+            "sku_ids": [sku["id"]], "raw_value": "约 10", "normalized_value": "10",
+            "source_type": "manual", "source_ref": "样品记录"}), 201)["parameter_draft"]
+        impact = checked_json(owner.get(item + "/impact?expected_version=5"))
+        assert impact["parameter_draft_ids"] == [source["id"]] and not impact["can_disable"]
+        checked_json(owner.post(draft_path + "/cancel", headers=headers, json={"expected_version": 5}))
+        assert checked_json(operator.get("/api/me/tasks?view=history"))["total"] == 1
+        assert [p["id"] for p in checked_json(owner.get("/api/projects"))["projects"]] == [project["id"]]
+        checked_json(owner.delete(draft_path + "/members/" + active["id"], headers=headers))
+        assert checked_json(operator.get("/api/me/tasks?view=history"))["total"] == 0
+        assert not checked_json(owner.get(draft_path))["project"]["reviewed_version"]
         authorization = checked_json(owner.post(f"/api/projects/{project['id']}/authorizations", headers=headers, json={
             "provider_id": "fixture-provider", "model": "fixture-model", "modality": "image",
             "operation": "generate", "size": "1024x1024", "quality": "low", "max_calls": 2,
             "max_images": 2, "expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
         }), 201)["authorization"]
         store = Store()
+        version = store.execution_authorization(authorization["id"])[0]["provider_version_id"]
+        assert version and checked_json(owner.get("/api/models"))["providers"][0]["version"] == 1
         job, created = store.create_job({
+            "provider_version_id": version,
             "project_id": project["id"], "project_id_uuid": project["id"],
             "authorization_id": str(authorization["id"]), "provider_id": "fixture-provider",
             "model": "fixture-model", "modality": "image", "operation": "generate",
@@ -274,12 +313,19 @@ def main():
     deny("INSERT INTO owner_recoveries DEFAULT VALUES")
     deny("UPDATE account_instance SET store_id = store_id")
     deny("DELETE FROM events WHERE false")
+    deny("DELETE FROM project_skus WHERE false")
+    deny("UPDATE parameter_drafts SET unit='mm' WHERE false")
+    deny("DELETE FROM parameter_draft_skus WHERE false")
+    deny("UPDATE product_write_receipts SET result='{}' WHERE false")
     deny("SELECT * FROM audit_events")
+    deny("UPDATE provider_config_versions SET version=version")
+    deny("DELETE FROM provider_config_versions")
     deny("SELECT setval('event_ids', 1)")
     with patch.dict(os.environ, recovery_env, clear=True):
         verify_role(RECOVERY_ROLE, can_create=False)
         deny("SELECT action FROM events")
         deny("SELECT * FROM generation_jobs")
+        deny("SELECT * FROM parameter_drafts")
         deny("SELECT id FROM generation_provider_attempts")
         deny("SELECT id FROM generation_asset_intents")
         deny("UPDATE users SET role = role WHERE false")

@@ -7,6 +7,7 @@ from uuid import UUID
 from psycopg2.extras import RealDictCursor
 
 from backend.events import AuditOutcome, ErrorCode, EventAccess, EventContext, ObjectType, append_audit_event
+from backend.work_items import transfer_assignments
 
 
 def password_hash(password: str, salt=None) -> str:
@@ -105,7 +106,7 @@ class Accounts:
 
     def access(self):
         if self.actor["role"] == "owner":
-            rows = self.one("SELECT COALESCE(array_agg(id), ARRAY[]::uuid[]) AS ids FROM projects WHERE store_id=%s AND status='active'", self.store_id)
+            rows = self.one("SELECT COALESCE(array_agg(id), ARRAY[]::uuid[]) AS ids FROM projects WHERE store_id=%s", self.store_id)
         else:
             rows = self.one("""
                 SELECT COALESCE(array_agg(project_id), ARRAY[]::uuid[]) AS ids
@@ -304,8 +305,20 @@ class Accounts:
         return {"assignments": rows["assignments"] or []}
 
     def move_assignments(self, source, target):
-        self.execute("""UPDATE account_assignments SET user_id=%s
-                        WHERE store_id=%s AND user_id=%s AND completed_at IS NULL""", target, self.store_id, source)
+        if self.one("""SELECT 1 FROM account_assignments a JOIN users u ON u.id=%s AND u.store_id=a.store_id
+            WHERE a.store_id=%s AND a.user_id=%s AND a.completed_at IS NULL AND a.project_id IS NOT NULL
+              AND u.role <> 'owner' AND NOT EXISTS (
+                SELECT 1 FROM project_members m WHERE m.store_id=a.store_id AND m.project_id=a.project_id
+                AND m.user_id=u.id AND m.status='active') LIMIT 1""", target, self.store_id, source):
+            raise Refused(409, "invalid_assignment_target", "请先将接手人加入所有相关项目，或转交给负责人")
+        self.execute("""WITH changed AS (
+            UPDATE projects p SET version=version+1, updated_at=clock_timestamp()
+            WHERE p.store_id=%s AND EXISTS (SELECT 1 FROM account_assignments a WHERE a.project_id=p.id
+                AND a.user_id=%s AND a.completed_at IS NULL) RETURNING *)
+            INSERT INTO project_stage_events(store_id,project_id,actor_id,action,stage,status,version,changed_fields)
+            SELECT store_id,id,%s,'reassigned',stage,status,version,ARRAY['assignee'] FROM changed""",
+            self.store_id, source, self.actor["id"])
+        transfer_assignments(self, source, target)
 
     def reassign_member(self, user_id, data):
         self.operator(user_id, data.expected_version, "active")
@@ -361,6 +374,12 @@ class Accounts:
         self.execute("UPDATE users SET role='owner',version=version+1 WHERE id=%s", transfer["target_id"])
         self.execute("UPDATE owner_transfer_requests SET status='accepted',resolved_at=now() WHERE id=%s", transfer_id)
         self.move_assignments(transfer["owner_id"], transfer["target_id"])
+        self.execute("""WITH changed AS (
+            UPDATE projects SET owner_id=%s, version=version+1, updated_at=clock_timestamp()
+            WHERE store_id=%s AND archived_at IS NULL RETURNING *)
+            INSERT INTO project_stage_events(store_id,project_id,actor_id,action,stage,status,version,changed_fields)
+            SELECT store_id,id,%s,'owner_changed',stage,status,version,ARRAY['owner_id'] FROM changed""",
+            transfer["target_id"], self.store_id, self.actor["id"])
         self.revoke_credentials(transfer["owner_id"])
         self.revoke_credentials(transfer["target_id"])
         self.clear_cookie = True

@@ -36,15 +36,16 @@ class OpenAIImagesProvider:
         return result
 
     def list_models(self) -> list[ModelInfo]:
-        available = list(self.config.models)
+        available = []
+        declarations: dict[str, list[str]] = {}
         if self.config.discover:
             try:
                 with self._client() as client:
-                    response = client.get("/v1/models")
+                    response = client.get("/v1/models", timeout=min(20, self.config.timeout_seconds))
                 data = self._check(response)
             except httpx.HTTPError as error:
                 raise ProviderError("模型目录连接失败，请稍后刷新") from error
-            rows = data.get("data", [])
+            rows = data.get("data")
             if not isinstance(rows, list):
                 raise ProviderError("模型目录格式异常")
             for model in rows:
@@ -52,8 +53,18 @@ class OpenAIImagesProvider:
                     continue
                 model_id = model.get("id")
                 endpoints = model.get("supported_endpoint_types") or []
-                if isinstance(model_id, str) and ("image-generation" in endpoints or model_id in self.config.models):
+                if not isinstance(model_id, str) or not model_id.strip() or len(model_id) > 200:
+                    continue
+                if isinstance(endpoints, list) and ("image-generation" in endpoints or (
+                    not endpoints and model_id in self.config.models
+                )):
                     available.append(model_id)
+                    declarations[model_id] = [item for item in endpoints if item in ("image-generation", "image-edit")]
+        else:
+            if not self.config.api_key().strip():
+                raise ProviderError("请先配置服务商密钥")
+            available = [name for name in self.config.models
+                         if self.config.model_options.get(name, {}).get("manual_authorized") is True]
         models = []
         for name in sorted(set(available)):
             overrides = self.config.model_options.get(name, {})
@@ -62,6 +73,11 @@ class OpenAIImagesProvider:
                 list(overrides.get("operations", self.config.operations)),
                 list(overrides.get("sizes", self.config.sizes)),
                 list(overrides.get("qualities", self.config.qualities)),
+                max_count=overrides.get("max_count", self.config.max_count),
+                declared_capabilities=declarations.get(name, []),
+                combinations=overrides.get("combinations", []),
+                verified_combinations=overrides.get("verified_combinations", []),
+                manual=not self.config.discover,
             ))
         return models
 

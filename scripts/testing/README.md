@@ -119,6 +119,67 @@ $browser = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
 
 脚本在临时数据库应用迁移，由 TestClient 检查站点入口和静态资源，再启动只监听回环地址的 HTTPS 应用。浏览器通过构建后的页面执行账号操作并核对实际 HTTP 状态、写入正文、Cookie、待办归属及会话撤销后的页面跳转。同一浏览器中的两个访客标签页分别登录，登录后从站点根入口进入生图工作台。夹具移动一条隔离会话的活动时间，核对定时身份查询在 12 小时边界前返回 200、越过边界返回 401 并显示登录页。
 
+<a id="t01-projects"></a>
+
+## T-01 项目与任务列表
+
+使用上文的隔离 PostgreSQL、S3Proxy、Node、OpenSSL、Edge 和 Python 环境。以下命令分别运行生产构建、应用与启动器回归、受限角色迁移、账号及项目与工作台浏览器验收。截图只含合成数据，保存在仓库外。
+
+```powershell
+npm.cmd --prefix frontend ci --no-audit --no-fund
+npm.cmd --prefix frontend run build
+node --check frontend/generation.js
+& $py -X utf8 -B -m unittest discover -s ops -p 'test_*.py' -v
+& $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m unittest discover -s tests -v
+& $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m unittest discover -s tests -k dispatch -k handoff -k cancel -k reservation -k recovered -v
+& $py -X utf8 -B $fixture @services --deployment-roles -- $py -X utf8 -B -m scripts.testing.deployment_roles
+& $py -X utf8 -B $fixture @services --deployment-roles --legacy -- $py -X utf8 -B -m scripts.testing.deployment_roles
+& $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m scripts.testing.account_browser_acceptance --browser $browser
+$evidence = Join-Path $env:TEMP 'jd-t01-ctx_e2961c4dc481'
+& $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m scripts.testing.account_browser_acceptance --browser $browser --projects --evidence $evidence
+& $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m scripts.testing.workbench_browser_acceptance --browser $browser --history --evidence $evidence
+& $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m scripts.testing.workbench_browser_acceptance --browser $browser
+```
+
+项目场景从站点根入口建店、邀请和登录，使用负责人、同一运营的两个隔离上下文和无关运营。创建提交后丢弃响应，改动再还原输入并调整首尾空格，核对重试键、项目和初始待办，另开表单可新建同名项目。还验证全店范围、搜索、成员撤销、断网编辑、409 差异及人工合并、刷新、只读历史和阶段拦截。桌面与 375 像素视口截图用于检查布局。原工作台无参数选择器只返回可见未归档项目。
+
+`--history` 在隔离 S3Proxy 暂停私有桶，让合成任务进入保存失败后取消项目。恢复桶并用新会话从“我的任务 → 历史”找回原任务，验证恢复保存、下载内容、任务事件、选择器排除归档及移出成员后的访问拒绝。核对供应商只提交一次、原授权用量和私有产物。
+
+<a id="t06-products"></a>
+
+## T-06 商品与手工参数草稿
+
+沿用上文的 `$py`、`$fixture`、`$services`、`$browser`。在 T-01 的项目浏览器流程中调用 [商品验收](products_browser_acceptance.cjs)，从根入口创建真实工作区项目。截图保存在仓库外。
+
+```powershell
+$evidence = Join-Path $env:TEMP 'jd-t06-products'
+& $py -X utf8 -B -m pip check
+npm.cmd --prefix frontend ci --no-audit --no-fund
+npm.cmd --prefix frontend run build
+node --check frontend/generation.js
+node --check scripts/testing/projects_browser_acceptance.cjs
+node --check scripts/testing/products_browser_acceptance.cjs
+& $py -X utf8 -B -m unittest discover -s ops -p 'test_*.py' -v
+& $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m unittest discover -s tests -p test_products.py -v
+& $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m unittest discover -s tests -v
+& $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m unittest discover -s tests -k dispatch -k handoff -k cancel -k reservation -k recovered -v
+& $py -X utf8 -B $fixture @services --deployment-roles -- $py -X utf8 -B -m scripts.testing.deployment_roles
+& $py -X utf8 -B $fixture @services --deployment-roles --legacy -- $py -X utf8 -B -m scripts.testing.deployment_roles
+& $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m scripts.testing.account_browser_acceptance --browser $browser
+& $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m scripts.testing.account_browser_acceptance --browser $browser --projects --evidence $evidence
+& $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m scripts.testing.workbench_browser_acceptance --browser $browser
+& $py -X utf8 -B scripts/docs/publish_reader.py
+& $py -X utf8 -B scripts/docs/build_mindmap.py
+& $py -X utf8 -B scripts/docs/check_docs.py
+git diff --check
+```
+
+2026-12-24 在 Windows、Python 3.12、PostgreSQL 17.12、S3Proxy 4.3.0 和 Edge 159.0.4402.72 上验证。以上命令最终退出码均为 0。未连接正式数据库、存储或付费供应商。测试由本工作树实施者执行。
+
+- 应用 129 项通过，商品子集 7 项，派发与恢复子集 13 项，另有启动器 9 项。迁移 0014 重跑无新增。0013 旧项目的编号、版本 7、规格和原待办保留，未生成虚构 SKU。受限角色可写入并查询影响，无删除 SKU、改写草稿或回执的权限。
+- 项目页初测暴露缺少入口、未保存跳转提示和来源选择定位问题。修复后，375 像素运营页面和桌面负责人页面验证三色增改、同号拒绝、离开提示、断网保留、双端 409 和人工合并。丢弃已提交的第一条参数响应后，同键重试只保留一条。两来源异值刷新后仍可见，停用前显示两条引用，停用后启用数由 3 变 2，重新启用回到 3。截图为 `sku-mobile.png`、`sku-desktop.png` 和 `sku-conflict.png`。
+- 空白及非法输入、跨项目拒绝、撤权后重放、并发停用、只读历史和版本冲突见 [API 用例](../../tests/test_products.py)。归档后影响查询也返回不可停用。账号、待办和旧工作台独立回归通过。[AC 边界与下游联调](../../docs/PROGRESS.md)及[迁移恢复办法](../../docs/DATABASE.md)另列。
+
 <a id="t03-workbench-acceptance"></a>
 
 ## T-03 工作台浏览器联调
@@ -138,3 +199,19 @@ $evidence = Join-Path $env:TEMP 'jd-t03-workbench-evidence'
 - 运营从当前项目和正式任务的工作台链接打开项目时间线与任务事件，核对 T-26 返回的对象编号以及项目更新、任务创建、提交、响应和产物保存记录。夹具验证主动下载会续期，定时任务与授权轮询及自动加载的新产物预览保留原空闲截止时间。达到 12 小时后显示登录页。
 
 以上场景在 Edge 159.0.4402.72、PostgreSQL 17.12 和 S3Proxy 4.3.0 的隔离环境通过，运营视口宽 375 像素。此前本机模式也通过了任务列表、参考图上传、编辑和下载的 Edge 冒烟检查。
+
+<a id="t25-approvals"></a>
+
+## T-25 审批、转交与换版
+
+沿用 T-01 的 `$py`、`$fixture`、`@services` 和 `$browser`。运行上面的生产构建、全量应用、启动器、空库及旧库受限角色与工作台验收。另可单独运行以下两项。
+
+```powershell
+& $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m unittest discover -s tests -p test_work_items.py -v
+$evidence = Join-Path $env:TEMP 'jd-t25-approvals'
+& $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m scripts.testing.account_browser_acceptance --browser $browser --projects --evidence $evidence
+```
+
+项目脚本验证 375 像素运营页面、负责人待办链接、旧页 409 差异、新会话取回、拒绝意见、批准后授权列表为空和跨项目 403。截图仅保存在仓库外。验收结果与下游边界见[进度](../../docs/PROGRESS.md)。
+
+迁移前备份数据库和对应版本。集成分支按文件名顺序应用迁移后重跑授权脚本。本工作树独立验证 0013 至 0015，0014 属于并行的 T-06。合并后从共同基线重新建隔离库，避免在已记录 0015 的库中插入更早的历史。异常时停写并恢复匹配的备份与应用版本。写入结果不明时先查看原待办历史，再以同账号、同参数、同幂等键重试。

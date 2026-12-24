@@ -93,6 +93,8 @@ function generationScope() {
   return {
     provider_id: elements.provider.value, model: elements.model.value, modality: elements.modality.value,
     operation, size: elements.size.value, quality: elements.quality.value, count: Number(elements.count.value),
+    ...(elements.modality.value === 'video'
+      ? {duration: Number(elements.duration.value), frame_rate: Number(elements.frameRate.value)} : {}),
     reference_asset_id: operation === 'edit' ? referenceAsset?.id || null : null,
   };
 }
@@ -110,6 +112,7 @@ function grantDenial(grant, scope) {
   if (status !== 'approved') return '此授权' + (authorizationStatuses[status] || '不可用') + '。';
   const fields = ['provider_id', 'model', 'modality', 'operation', 'size', 'quality'];
   if (fields.some(field => grant[field] !== scope[field]) ||
+      grant.scope.duration !== scope.duration || grant.scope.frame_rate !== scope.frame_rate ||
       (grant.scope.count !== undefined && grant.scope.count !== scope.count) ||
       (grant.scope.reference_asset_id || null) !== scope.reference_asset_id) {
     return '当前生成设置超出所选授权的批准范围。';
@@ -125,6 +128,7 @@ function selectedGrant(context = selection, id = elements.authorization.value) {
 function describeScope(scope) {
   return [
     ['服务商', scope.provider_id], ['模型', scope.model], ['媒体类型', scope.modality === 'image' ? '图片' : '视频'],
+    ...(scope.modality === 'video' ? [['时长（秒）', scope.duration], ['帧率', scope.frame_rate]] : []),
     ['操作', scope.operation === 'edit' ? '参考图编辑' : '文字生图'], ['尺寸', scope.size], ['质量', scope.quality],
   ];
 }
@@ -155,12 +159,12 @@ function renderAuthorization(scope) {
   elements.authorizationManageHint.textContent = elements.authorizationManageHint.hidden ? '' :
     '创建或撤回授权时，' + denial(project, 'approval.budget', '当前账号无权执行此操作。');
   elements.grantDetails.hidden = !canGrant;
-  elements.createAuthorization.disabled = !canGrant || !currentModel() || granting || uploading ||
+  elements.createAuthorization.disabled = !canGrant || !currentModel() || termsBlocked() || granting || uploading ||
     submitting || (scope.operation === 'edit' && !scope.reference_asset_id);
   elements.authorizationSummary.hidden = !grant;
   if (grant) {
     renderDetails(elements.authorizationSummary, [
-      ...describeScope(grant), ...describeReference({...grant, ...grant.scope}),
+      ...describeScope({...grant, ...grant.scope}), ...describeReference({...grant, ...grant.scope}),
       ['单次张数', grant.status === 'invalid' ? '不可用' : grant.scope.count ?? '按剩余额度'],
       ['调用上限', grant.max_calls], ['已调用', grant.used_calls],
       ['图片上限', grant.max_images], ['已用张数', grant.used_images],
@@ -196,6 +200,8 @@ function updateControls() {
   let message = '';
   if (!projectAllows('job.create')) message = projectDenial('job.create', '当前项目不允许提交任务。');
   else if (!model) message = '请选择可用的服务商和模型。';
+  else if (!replay && termsBlocked()) message = '服务条款未核验或已过期，请联系负责人。';
+  else if (!scope.count) message = '请选择可用的参数组合。';
   else if (scope.operation === 'edit' && !scope.reference_asset_id) message = '请先上传或选择一张参考图。';
   else if (!replay) message = authorizationDenial;
   elements.submit.disabled = Boolean(message) || submitting || uploading || granting;
@@ -209,34 +215,78 @@ function updateControls() {
     : '重复提交同一份请求会返回原任务，另一次生成可点击“新建任务”。');
 }
 
+function termsBlocked() {
+  return requiresAuthorization() && currentModel()?.terms_status !== 'verified';
+}
+
 function updateParameters() {
   const model = currentModel();
-  const oldOperation = elements.operation.value;
-  options(elements.operation, (model?.operations || []).map(value => ({value, label: value === 'edit' ? '参考图编辑' : '文字生图'})), oldOperation);
-  options(elements.size, model?.sizes || [], elements.size.value || '1024x1024');
-  options(elements.quality, model?.qualities || [], elements.quality.value || 'low');
-  elements.modelHint.textContent = model ? '目录来自当前服务商令牌权限。上游可用性和参数范围以实际响应为准。' : '当前没有可调用的模型，请检查服务商目录或配置。';
+  const video = model?.modality === 'video';
+  elements.videoOptions.hidden = !video;
+  options(elements.duration, model?.durations.map(String) || [], elements.duration.value);
+  options(elements.frameRate, model?.frame_rates.map(String) || [], elements.frameRate.value);
+  let rows = model?.combinations || [];
+  const labels = {edit: '参考图编辑', generate: video ? '文字生成视频' : '文字生图'};
+  for (const key of ['operation', 'size', 'quality']) {
+    const choices = [...new Set(rows.map(row => row[key]))];
+    const select = elements[key];
+    options(select, choices.map(value => ({value, label: key === 'operation' ? labels[value] : value})), select.value);
+    rows = rows.filter(row => row[key] === select.value);
+  }
+  const max = rows[0]?.max_count || 0;
+  options(elements.count, Array.from({length: max}, (_, i) =>
+    ({value: String(i + 1), label: (i + 1) + (video ? ' 个' : ' 张')})), elements.count.value);
+  elements.modelHint.classList.toggle('blocked', !model || termsBlocked());
+  if (model) {
+    const scope = generationScope();
+    const verified = model.verified_combinations.some(row =>
+      ['operation', 'size', 'quality', 'count', 'duration', 'frame_rate'].every(key => row[key] === scope[key]));
+    const source = model.manual ? '手工授权' : model.declared_capabilities.length ? '目录声明' : '配置能力';
+    const terms = {verified: '已核验', expired: '已过期', unverified: '未核验'}[model.terms_status];
+    const price = {verified: '已核验', expired: '已过期', unknown: '未知'}[model.pricing_status];
+    elements.modelHint.textContent = [
+      [source, model.async_supported ? '支持异步' : '同步返回', '单次最多 ' + max + (video ? ' 个' : ' 张')].join(' · '),
+      [verified ? '当前组合已验证' : '配置组合待验证', '条款' + terms, '价目' + price].join(' · '),
+    ].join('\n');
+  } else {
+    elements.modelHint.textContent = '当前没有可用模型，请核对目录或重新选择。';
+  }
   updateControls();
 }
 
-function updateModels() {
+function updateModels({preserve = false} = {}) {
   const provider = currentProvider();
   const selected = elements.model.value;
-  const models = catalog.models.filter(model => model.provider_id === elements.provider.value && model.modality === elements.modality.value);
-  options(elements.model, models.map(model => model.id), models.some(model => model.id === selected) ? selected : provider?.default_model);
+  const all = catalog.models.filter(model => model.provider_id === provider?.id);
+  const modalities = [...new Set(all.map(model => model.modality))];
+  options(elements.modality, modalities.map(value => ({value, label: value === 'image' ? '图片' : '视频'})),
+    elements.modality.value || 'image');
+  const ids = all.filter(model => model.modality === elements.modality.value).map(model => model.id);
+  if (preserve && !ids.includes(selected)) ids.unshift({value: '', label: '目录已更新，请重新选择模型'});
+  options(elements.model, ids, preserve ? selected : provider?.default_model);
+  const time = provider?.last_success_at ? new Date(provider.last_success_at).toLocaleString('zh-CN') : '暂无';
+  const state = provider?.error || (provider?.discover ? '目录连接成功' : '已加载配置目录');
+  elements.directoryHint.textContent = state + ' · 最近成功 ' + time;
+  elements.refreshModels.hidden = !allows(catalog, 'provider.refresh');
   updateParameters();
-  if (provider?.error) notify(provider.error, true);
 }
 
 async function loadModels(refresh = false) {
   elements.refreshModels.disabled = true;
   try {
-    catalog = await api('/api/models' + (refresh ? '?refresh=true' : ''));
-    const selectedProvider = elements.provider.value;
-    options(elements.provider, catalog.providers.map(provider => ({label: provider.name, value: provider.id})), selectedProvider);
-    const modalities = [...new Set(catalog.models.map(model => model.modality))];
-    options(elements.modality, modalities.map(value => ({value, label: value === 'image' ? '图片' : '视频'})), elements.modality.value || 'image');
-    updateModels();
+    const key = elements.provider.value;
+    if (refresh && key) {
+      const result = await api('/api/providers/' + encodeURIComponent(key) + '/refresh-models', {method: 'POST'});
+      catalog.providers = catalog.providers.map(item => item.id === key ? result.providers[0] : item);
+      catalog.models = [...catalog.models.filter(item => item.provider_id !== key), ...result.models];
+      if (elements.provider.value !== key) return;
+    } else {
+      catalog = await api('/api/models');
+      options(elements.provider, catalog.providers.map(provider => ({
+        label: provider.name + ' · ' + provider.id, value: provider.id,
+      })), key);
+    }
+    updateModels({preserve: refresh});
   } finally {
     elements.refreshModels.disabled = false;
   }
@@ -249,6 +299,7 @@ function setReference(asset, label) {
     elements.referenceImage.src = asset.url;
     elements.referenceLabel.textContent = label || '已选择参考图';
     elements.operation.value = 'edit';
+    updateParameters();
   } else {
     elements.referenceImage.removeAttribute('src');
     elements.referenceFile.value = '';
@@ -262,7 +313,7 @@ function renderGrantOptions(context, preferred) {
     {value: '', label: '请选择授权'},
     ...context.authorizations.map(grant => ({
       value: grant.id,
-      label: grant.model + ' · ' + grant.size + ' · ' + grant.quality + ' · ' +
+      label: grant.provider_id + ' · ' + grant.model + ' · ' + grant.size + ' · ' + grant.quality + ' · ' +
         (authorizationStatuses[grantStatus(grant)] || '不可用') + ' · ' + grant.id.slice(0, 8),
     })),
   ], preferred);
@@ -326,10 +377,10 @@ async function loadProjects(preferred) {
     value: project.id, label: project.name,
   }))], preferred);
   elements.projectSection.hidden = false;
-  const canCreate = allows(sessionPermissions, 'project.manage');
+  const canCreate = allows(sessionPermissions, 'project.create');
   elements.projectForm.hidden = !canCreate;
   elements.projectManageHint.textContent = canCreate ? '' :
-    denial(sessionPermissions, 'project.manage', '当前账号无法创建项目。');
+    denial(sessionPermissions, 'project.create', '当前账号无法创建项目。');
   elements.projectHint.textContent = projects.length ? '' :
     (canCreate ? '请创建一个项目。' : '当前账号尚未加入可访问项目。');
   elements.project.disabled = !projects.length;
@@ -551,14 +602,20 @@ function clearLegacyRetry() {
 elements.project.onchange = () => selectProject(projects.find(project => project.id === elements.project.value));
 elements.projectForm.onsubmit = async event => {
   event.preventDefault();
-  if (elements.createProject.disabled || !allows(sessionPermissions, 'project.manage')) return;
+  if (elements.createProject.disabled || !allows(sessionPermissions, 'project.create')) return;
   const name = elements.projectName.value.trim();
   if (!name) return notify('请填写项目名称。', true);
   elements.createProject.disabled = true;
+  const draft = elements.projectName.dataset;
+  if (draft.name !== name) {
+    draft.name = name;
+    draft.key = crypto.randomUUID();
+  }
   try {
     const {project} = await api('/api/projects', {
-      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name}),
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name, idempotency_key: draft.key}),
     });
+    delete draft.name;
     elements.projectName.value = '';
     await loadProjects(project.id);
     notify('项目已创建。');
@@ -573,12 +630,13 @@ elements.authorizationForm.onsubmit = async event => {
   event.preventDefault();
   const context = selection;
   if (!context || elements.createAuthorization.disabled || !allows(context.project, 'approval.budget')) return;
-  const {count, reference_asset_id, ...parameters} = generationScope();
+  const {count, reference_asset_id, duration, frame_rate, ...parameters} = generationScope();
   const expiry = new Date(elements.expiresAt.value);
   const maxImages = Number(elements.maxImages.value);
   if (!(expiry.getTime() > Date.now())) return notify('授权到期时间必须在未来。', true);
   if (maxImages < count) return notify('图片上限必须至少覆盖单次生成张数。', true);
   const scope = {count};
+  if (duration) Object.assign(scope, {duration, frame_rate});
   if (reference_asset_id) scope.reference_asset_id = reference_asset_id;
   granting = true;
   updateControls();
@@ -678,9 +736,10 @@ elements.referenceFile.onchange = async () => {
 elements.provider.onchange = updateModels;
 elements.modality.onchange = updateModels;
 elements.model.onchange = updateParameters;
-for (const field of ['operation', 'size', 'quality', 'count', 'authorization']) {
-  elements[field].onchange = updateControls;
+for (const field of ['operation', 'size', 'quality', 'count', 'duration', 'frameRate']) {
+  elements[field].onchange = updateParameters;
 }
+elements.authorization.onchange = updateControls;
 elements.prompt.oninput = updateControls;
 elements.clearReference.onclick = () => setReference(null);
 elements.refreshModels.onclick = () => loadModels(true).catch(error => notify(error.message, true));
