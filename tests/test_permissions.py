@@ -1102,20 +1102,25 @@ class PermissionApiTests(ProjectApiFixture):
         project = self.project()
         operator, operator_id = self.operator()
         self.assertEqual(self.owner.post(f"/api/projects/{project}/members", json={"user_id": operator_id}).status_code, 201)
-        target = str(uuid4())
+        self.generation()
+        upload = operator.post(f"/api/assets?project_id={project}", content=image_bytes())
+        self.assertEqual(upload.status_code, 201, upload.text)
+        target = upload.json()["id"]
         review = operator.post(f"/api/projects/{project}/approvals", json={
             "approval_type": "operator_review", "target_type": "asset", "target_id": target,
-            "target_version": 1,
+            "target_version": 1, "idempotency_key": str(uuid4()),
         })
         self.assertEqual(review.status_code, 201, review.text)
         review_id = review.json()["approval"]["id"]
         adopted = self.owner.post(f"/api/projects/{project}/approvals", json={
             "approval_type": "owner_adoption", "target_type": "asset", "target_id": target,
+            "idempotency_key": str(uuid4()),
             "target_version": 1, "source_approval_id": review_id, "decision": "approved",
         })
         self.assertEqual(adopted.status_code, 201, adopted.text)
         forged = self.owner.post(f"/api/projects/{project}/approvals", json={
             "approval_type": "owner_adoption", "target_type": "asset", "target_id": str(uuid4()),
+            "idempotency_key": str(uuid4()),
             "target_version": 1, "source_approval_id": review_id, "decision": "approved",
         })
         self.assertEqual(forged.status_code, 409)

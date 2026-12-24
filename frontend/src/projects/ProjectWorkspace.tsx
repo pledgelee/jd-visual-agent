@@ -14,6 +14,7 @@ export type Project = {
   id: string; name: string; category: string; specification: string; version: number;
   stage: string; status: string; updated_at: string; archived_at: string | null; next_action: string;
   pending_count: number; todo_count: number; owner_name: string; assignee: string | null;
+  owner_id: string; brief_version: number; reviewed_version: number | null; work_item_id: string | null;
   allowed_actions: string[]; blockers: { reason: string }[];
 };
 type Page = { counts: Record<string,number>; projects: Project[]; total: number; page: number;
@@ -26,6 +27,8 @@ export function ProjectWorkspace({ api, members, owner, hash }: Props) {
   const store = owner && (route === "#/store" || new URLSearchParams(search).get("scope") === "store");
   const list = store ? "#/store" : "#/tasks";
   const url = new URLSearchParams(search);
+  const focus = url.get("work");
+  url.delete("work");
   url.delete("scope");
   const back = list + (url.size ? "?" + url : "");
   if (store) url.set("scope", "store");
@@ -33,7 +36,7 @@ export function ProjectWorkspace({ api, members, owner, hash }: Props) {
   return <section className="projects">
     {id ? <>
       <a className="project-back" href={back}><ArrowLeft />返回{store ? "店铺全部项目" : "我的任务"}</a>
-      <ProjectEditor key={id} api={api} id={id} members={members} suffix={suffix} />
+      <ProjectEditor key={id} api={api} id={id} members={members} suffix={suffix} focus={focus} />
     </> : <TaskList key={hash} api={api} members={members} store={store} list={list} search={search} suffix={suffix} />}
   </section>;
 }
@@ -92,7 +95,8 @@ function TaskList({ api, members, store, list, search, suffix }: Pick<Props,"api
     {error ? <p role="alert">{error} <button onClick={() => { setError(""); setRetry(n => n+1); }}>重新加载</button></p> :
       !result ? <p role="status">正在读取项目…</p> : <>
         <div className="project-rows">
-          {result.projects.map(p => <a key={p.id} className="project-row" href={"#/projects/" + p.id + suffix}>
+          {result.projects.map(p => <a key={p.id} className="project-row" href={"#/projects/" + p.id + suffix +
+            (p.work_item_id ? (suffix ? "&" : "?") + "work=" + p.work_item_id : "")}>
             <span><strong>{p.name}</strong><small>{[p.category, p.specification].filter(Boolean).join(" · ") || "待完善资料"}</small></span>
             <span>{stages[p.stage]}<small>{p.next_action}</small></span>
             <span>{p.assignee || "暂无处理人"}<small>待办 {p.pending_count} · 我的 {p.todo_count}</small></span>

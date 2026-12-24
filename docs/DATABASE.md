@@ -29,7 +29,9 @@
 `0013_project_workspace.sql` 原位扩展 0009 的表，保留 UUID、创建人、版本、成员、审批和任务关联。项目补齐同店负责人、类目、规格、阶段、更新时间和创建重试键。升级时按同店唯一负责人回填，旧项目保留原状态并追加一条 `imported`，旧归档缺时间时沿用创建时间。旧项目不会补造指派或交接。应用迁移后重新执行 `deploy/grants.sql`。
 
 - 业务写入沿用 T-02 的 `account_instance` 行锁，与停用及转交串行。创建事务写项目、创建人成员、初始指派、阶段历史及审计，按店铺、创建人和 UUID 重试键唯一。移出成员时把该项目未决指派交回负责人。账号转交要求接收人对全部相关项目可见，负责人双人移交同步更新活跃项目负责人。
-- `account_assignments.project_id` 用同店外键关联项目。初始 `kind=project_input` 的 `target_id` 指项目，同项目唯一。T-25 后续写入真实工作项时，`target_id` 指具体对象，保留 `project_id` 和 `user_id`，处理完设置 `completed_at`。个人列表按项目聚合未决记录。T-29 通知另存接收人和对象，已读不改变待办。T-21 交接归档时关闭制作待办并保留独立对账。
+- `account_assignments.project_id` 用同店外键关联项目。初始 `kind=project_input` 的 `target_id` 指项目，同项目唯一。T-25 写入工作项时，`target_id` 指具体对象，保留 `project_id` 和 `user_id`，处理完设置 `completed_at`。个人列表按项目聚合未决记录。T-29 通知另存接收人和对象，已读不改变待办。T-21 交接归档时关闭制作待办并保留独立对账。
+- `0015_work_items.sql` 保留原审批与指派。既有项目的 `brief_version` 从项目版本回填，仅在资料变化时更新并清除 `reviewed_version`。旧审批无冻结摘要，保留查询，不补造可执行待办。迁移完成后重跑 `deploy/grants.sql`。
+- `work_items.id` 与对应 `account_assignments.id` 相同，同项目同类同目标仅一条未决。转交、移出与负责人移交沿用原编号。审批关联 `work_item_id` 和服务端摘要。未决版本替换时旧项进入 `superseded`，已批准版本失效时保留原决定。仅追加的 `work_item_events` 保存事件编号、处理人、接收人、原因和审计编号，外部请求另保留参数摘要及原响应，供重试和 T-29 通知关联。
 - 取消和撤销未派发队列在一个事务内完成。上传意图、授权、审批和新任务入库前锁定并核验项目。Worker 在既有派发锁内，用写入 `handed_off_at` 的事务对项目取 `FOR SHARE` 锁，提交后即释放项目锁。取消先提交时拒绝派发并释放额度。交接给供应商的记录先提交时保留原调用、用量和响应恢复。
 
 <a id="chapter-11"></a>

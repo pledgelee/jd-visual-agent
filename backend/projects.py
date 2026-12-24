@@ -41,14 +41,17 @@ LIST = """
 WITH related AS (
     SELECT p.id, p.store_id, p.name, p.category, p.specification, p.stage, p.status, p.version,
            p.created_by, p.owner_id, p.created_at, p.updated_at, p.archived_at, u.display_name AS owner_name,
-           m.user_id IS NOT NULL AS joined, a.pending_count, a.todo_count, a.assignee, a.assignee_id
+           p.brief_version, p.reviewed_version, m.user_id IS NOT NULL AS joined,
+           a.pending_count, a.todo_count, a.assignee, a.assignee_id, a.work_item_id
     FROM projects p JOIN users u ON u.id=p.owner_id
     LEFT JOIN project_members m ON m.project_id=p.id AND m.user_id=%(uid)s AND m.status='active'
     CROSS JOIN LATERAL (
         SELECT count(*) AS pending_count, count(*) FILTER (WHERE t.user_id=%(uid)s) AS todo_count,
-               (array_agg(w.display_name ORDER BY (t.user_id=%(uid)s) DESC,t.id))[1] AS assignee,
-               (array_agg(w.id ORDER BY (t.user_id=%(uid)s) DESC,t.id))[1] AS assignee_id
+               (array_agg(w.display_name ORDER BY (t.user_id=%(uid)s) DESC,i.created_at DESC NULLS LAST,t.id))[1] AS assignee,
+               (array_agg(w.id ORDER BY (t.user_id=%(uid)s) DESC,i.created_at DESC NULLS LAST,t.id))[1] AS assignee_id,
+               (array_agg(i.id ORDER BY i.created_at DESC) FILTER (WHERE t.user_id=%(uid)s AND i.id IS NOT NULL))[1] AS work_item_id
         FROM account_assignments t JOIN users w ON w.id=t.user_id
+        LEFT JOIN work_items i ON i.id=t.id
         WHERE t.store_id=p.store_id AND t.project_id=p.id AND t.completed_at IS NULL
     ) a
     WHERE p.store_id=%(store)s AND (%(owner)s OR m.user_id IS NOT NULL)
@@ -103,7 +106,7 @@ class Projects:
                 p["next_action"] = "回看历史"
             else:
                 actions.extend(["project.read", "project.edit"])
-                p["next_action"] = p["blockers"][0]["action"]
+                p["next_action"] = "处理待办" if p["work_item_id"] else p["blockers"][0]["action"]
             p.update(allowed_actions=actions, denial_reasons=reasons, project_id=p["id"])
         return dict(projects=rows or [], counts=counts, page=page, page_size=page_size,
                     total=counts[view], allowed_actions=["project.create"])
@@ -116,7 +119,7 @@ class Projects:
         project = rows[0]
         project.update(self.db.one("""
             SELECT
-              (SELECT coalesce(json_agg(json_build_object('id',u.id,'display_name',u.display_name,'role',u.role)
+              (SELECT coalesce(json_agg(json_build_object('id',u.id,'display_name',u.display_name,'role',u.role,'status',u.status)
                    ORDER BY u.display_name,u.id),'[]')
                FROM project_members m JOIN users u ON u.id=m.user_id
                WHERE m.project_id=%s AND m.status='active') AS members,
@@ -126,6 +129,9 @@ class Projects:
                WHERE a.project_id=%s AND a.completed_at IS NULL) AS assignments,
               (SELECT json_agg(e ORDER BY e.version DESC) FROM project_stage_events e
                WHERE e.project_id=%s) AS timeline""", pid, pid, pid))
+        from backend.project_work import WORKFLOWS
+        from backend.work_items import WorkItems
+        project["work_items"] = WorkItems(self, pid).history(WORKFLOWS)
         return project
 
     def record(self, pid, action, fields, *, member_action=None, member_id=None):
@@ -183,9 +189,11 @@ class Projects:
         if changes:
             project.update(values)
             self.db.execute("""UPDATE projects SET name=%s,category=%s,specification=%s,
-                version=version+1,updated_at=clock_timestamp() WHERE id=%s""",
+                brief_version=version+1,reviewed_version=NULL,version=version+1,updated_at=clock_timestamp() WHERE id=%s""",
                 project["name"], project["category"], project["specification"], pid)
             self.record(pid, "edited", changes)
+            from backend.project_work import refresh_work
+            refresh_work(self, pid)
         return self.detail(pid)
 
     def advance(self, pid, data):
@@ -201,6 +209,9 @@ class Projects:
 
     def cancel(self, pid, expected):
         self.check(pid, "project.manage", expected)
+        from backend.project_work import WORKFLOWS
+        from backend.work_items import WorkItems
+        WorkItems(self, pid).cancel_open(WORKFLOWS)
         self.db.execute("""UPDATE projects SET status='cancelled', archived_at=clock_timestamp(),
             version=version+1,updated_at=clock_timestamp() WHERE id=%s""", pid)
         self.db.execute("""UPDATE account_assignments SET completed_at=clock_timestamp()
@@ -216,8 +227,8 @@ class Projects:
                 raise ProjectError(404, "member_not_found", "运营成员不存在")
             self.db.execute("UPDATE project_members SET status='removed',removed_at=clock_timestamp() WHERE id=%s",
                             existing["id"])
-            self.db.execute("""UPDATE account_assignments SET user_id=%s
-                WHERE project_id=%s AND user_id=%s AND completed_at IS NULL""", self.uid, pid, uid)
+            from backend.work_items import transfer_assignments
+            transfer_assignments(self.db, uid, self.uid, pid)
             action = AuditAction.PROJECT_MEMBER_REMOVED
             response = {"removed": True}
         else:

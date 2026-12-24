@@ -62,17 +62,6 @@ class JobInput(BaseModel):
     idempotency_key: uuid.UUID
 
 
-class ApprovalInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    approval_type: str = Field(pattern="^(operator_review|owner_adoption|fact_final|creative_final|budget_final|artifact_final|conflict_resolution|optional_exclusion)$")
-    target_type: str = Field(min_length=1, max_length=64)
-    target_id: uuid.UUID
-    target_version: int | None = Field(default=None, gt=0)
-    source_approval_id: uuid.UUID | None = None
-    decision: str = Field(default="pending", pattern="^(pending|approved|rejected)$")
-    reason: str | None = Field(default=None, max_length=4000)
-
-
 class AuthorizationInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     provider_id: str = Field(min_length=1, max_length=64)
@@ -412,57 +401,6 @@ def create_app() -> FastAPI:
         ):
             raise HTTPException(404, "授权不存在或已失效")
         return {"status": "revoked", "authorization_id": str(authorization_id)}
-
-    @app.post("/api/projects/{project_id}/approvals", status_code=201, dependencies=[Depends(require_schema)])
-    def create_approval(project_id: uuid.UUID, payload: ApprovalInput, request: Request):
-        action = "review.submit" if payload.approval_type == "operator_review" else "approval.final"
-        access = enforce(request, action, {"project_id": project_id}) if server else None
-        if not server:
-            raise HTTPException(403, "本机模式不接受正式审批")
-        if payload.approval_type == "operator_review":
-            if payload.decision != "pending":
-                raise HTTPException(403, "运营初审必须先提交待负责人采纳")
-            decided_by = None
-        else:
-            if access.role != "owner":
-                raise HTTPException(403, "最终确认仅负责人可执行")
-            if payload.decision == "pending":
-                raise HTTPException(422, "负责人决定必须明确通过或驳回")
-            if payload.approval_type == "owner_adoption":
-                if not payload.source_approval_id:
-                    raise HTTPException(422, "负责人采纳必须引用运营初审")
-                source = store.approval(
-                    store_id=str(access.store_id), project_id=str(project_id),
-                    approval_id=str(payload.source_approval_id),
-                )
-                if (not source or source["approval_type"] != "operator_review" or source["decision"] != "pending"
-                        or source["adopted_at"] is not None
-                        or source["target_type"] != payload.target_type
-                        or str(source["target_id"]) != str(payload.target_id)
-                        or source["target_version"] != payload.target_version):
-                    raise HTTPException(409, "app-source-invalid")
-            decided_by = str(access.user_id)
-        values = payload.model_dump(mode="json")
-        try:
-            approval = store.create_approval(
-                store_id=str(access.store_id), project_id=str(project_id), submitted_by=str(access.user_id),
-                values=values, decided_by=decided_by, request_id=request_id_for(request),
-            )
-        except psycopg2.errors.ForeignKeyViolation:
-            raise HTTPException(404, "项目不存在") from None
-        except ValueError as error:
-            if str(error) == "source_approval_unavailable_store":
-                raise HTTPException(409, "运营初审不存在或已被处理") from None
-            raise
-        return {"approval": approval, "allowed_actions": allowed_actions(access, {"project_id": project_id})[0]}
-
-    @app.get("/api/projects/{project_id}/approvals", dependencies=[Depends(require_schema)])
-    def list_approvals(project_id: uuid.UUID, request: Request):
-        access = enforce(request, "project.read", {"project_id": project_id}) if server else None
-        if not server:
-            raise HTTPException(403, "本机模式不提供正式审批")
-        return {"approvals": store.approvals(store_id=str(access.store_id), project_id=str(project_id)),
-                "allowed_actions": allowed_actions(access, {"project_id": project_id})[0]}
 
     @app.get("/api/jobs", dependencies=[Depends(require_schema)])
     def jobs(request: Request):

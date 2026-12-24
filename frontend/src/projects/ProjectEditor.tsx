@@ -3,9 +3,11 @@ import { CircleAlert, Save, UserMinus, UserPlus } from "lucide-react";
 import { accountError, type AccountError, type Accounts, type Member } from "../accounts/api";
 import { displayDate, ErrorMessage } from "../accounts/components";
 import { stages, type Project } from "./ProjectWorkspace";
+import { WorkPanel, kinds, type WorkItem } from "./WorkPanel";
 
 type Detail = Project & {
-  members: Pick<Member,"display_name"|"id"|"role">[];
+  members: Pick<Member,"display_name"|"id"|"role"|"status">[];
+  work_items: WorkItem[];
   assignments: {id:string; kind:string; assignee:string}[];
   timeline: {id:string; version:number; stage:string; action:string; created_at:string}[];
 };
@@ -19,7 +21,8 @@ const fields = ["name","category","specification"] as const;
 const blank = { name:"", category:"", specification:"" };
 const values = (p: Detail) => ({ name:p.name, category:p.category, specification:p.specification });
 
-export function ProjectEditor({ api, id, members, suffix }: {
+export function ProjectEditor({ api, id, members, suffix, focus }: {
+  focus: string | null;
   api: Accounts; id: string; members: Member[] | null; suffix: string;
 }) {
   const [project, setProject] = useState<Detail>();
@@ -141,10 +144,16 @@ export function ProjectEditor({ api, id, members, suffix }: {
       </fieldset>
     </form>}
     {project && <>
+      <WorkPanel project={project} focus={focus} disabled={busy || !!dirty || !!conflict}
+        error={error} send={(path, payload) => run(async () => {
+          await api.projectRequest(url + "/work-items" + path, payload);
+          read((await api.projectRequest<{project:Detail}>(url)).project);
+          setNotice("待办已更新");
+        })} />
       <div className="account-columns project-secondary">
         <div>
           <h3>未决任务 · {project.pending_count}</h3>
-          {project.assignments.map(a => <p key={a.id}>{a.kind === "project_input" ? "完善商品资料" : a.kind} · {a.assignee}</p>)}
+          {project.assignments.map(a => <p key={a.id}>{a.kind === "project_input" ? "完善商品资料" : kinds[a.kind] || a.kind} · {a.assignee}</p>)}
           <h3>项目成员</h3>
           <ul className="account-list">{project.members.map(m => <li key={m.id}>
             {m.display_name}

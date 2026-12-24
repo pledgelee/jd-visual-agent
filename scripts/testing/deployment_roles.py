@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from psycopg2.errors import InsufficientPrivilege
 
 from backend.store import StorageUnavailable, Store
+from scripts.testing.t31_provider import image_bytes
 from scripts.testing.local_services import DATABASE, LOOPBACK, MIGRATION_ROLE, RECOVERY_ROLE, RUNTIME_ROLE
 
 
@@ -68,6 +69,7 @@ def login(client, password, expected=200):
 def check_accounts(recovery_env):
     setup_code = uuid4().hex + uuid4().hex
     config = {"JD_RUNTIME_MODE": "server", "JD_PUBLIC_ORIGIN": ORIGIN,
+              "MINIO_PRIVATE_BUCKET": os.environ["JD_QA_PRIVATE_BUCKET"],
               "JD_SETUP_CODE": setup_code, "JD_HEALTH_TOKEN": uuid4().hex}
     with (
         patch.dict(os.environ, config),
@@ -105,12 +107,15 @@ def check_accounts(recovery_env):
         assert [p["id"] for p in checked_json(owner.get("/api/projects"))["projects"]] == [project["id"]]
         checked_json(owner.delete(draft_path + "/members/" + active["id"], headers=headers))
         assert checked_json(operator.get("/api/me/tasks?view=history"))["total"] == 0
-        target_id = str(uuid4())
+        target_id = checked_json(operator.post(f"/api/assets?project_id={project['id']}",
+                                                headers=operator_headers, content=image_bytes()), 201)["id"]
         review = checked_json(operator.post(f"/api/projects/{project['id']}/approvals", headers=operator_headers,
                                             json={"approval_type": "operator_review", "target_type": "asset",
-                                                  "target_id": target_id, "target_version": 1}), 201)
+                                                  "target_id": target_id, "target_version": 1,
+                                                  "idempotency_key": str(uuid4())}), 201)
         checked_json(owner.post(f"/api/projects/{project['id']}/approvals", headers=headers, json={
             "approval_type": "owner_adoption", "target_type": "asset", "target_id": target_id,
+            "idempotency_key": str(uuid4()),
             "target_version": 1, "source_approval_id": review["approval"]["id"], "decision": "approved",
         }), 201)
         authorization = checked_json(owner.post(f"/api/projects/{project['id']}/authorizations", headers=headers, json={
@@ -284,6 +289,8 @@ def main():
     deny("INSERT INTO owner_recoveries DEFAULT VALUES")
     deny("UPDATE account_instance SET store_id = store_id")
     deny("DELETE FROM events WHERE false")
+    deny("DELETE FROM work_item_events WHERE false")
+    deny("UPDATE work_items SET target_version=target_version WHERE false")
     deny("SELECT * FROM audit_events")
     deny("SELECT setval('event_ids', 1)")
     with patch.dict(os.environ, recovery_env, clear=True):

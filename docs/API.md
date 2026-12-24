@@ -105,6 +105,21 @@
 
 两个列表共用 `q`（名称、类目、规格子串）、`stage`、`member_id`、`view`、`page`（从 1 起）、`page_size`（默认 20，最大 100）。响应含 `projects`、`counts`、`total`、页码与页大小。计数与分页在同一权限和筛选快照计算。已取消、已交接和旧归档归 `history`，活跃且本人有未决事项归 `todo`，剩余归 `in_progress`。全部视图 `all` 优先待办，再按更新时间和 UUID 降序。每项含 `stage`、`pending_count`、`todo_count`、`assignee`、`next_action`、`updated_at`。账号停用或移出项目后即使是创建者也不会获得项目访问权。
 
+### T-25 审批与指派
+
+以 `/api/projects/{id}` 为前缀，需当前项目访问权。写入使用登录会话、CSRF 和独立的 UUID `idempotency_key`。同店、同人、同操作复用该键时先核验当前权限，同参返回原结果，异参返回 409。
+
+| 接口 | 约定 |
+|---|---|
+| `POST /work-items` | 传 `kind`、项目 UUID `target_id`、项目详情的 `brief_version` 作为 `target_version` 和幂等键。项目资料复核 `project_review` 自动交负责人。补拍 `reshoot`、修改 `revision` 还需 `reason` 与在职项目成员或负责人 `assignee_id`。成功返回 201。 |
+| `POST /work-items/{work_item_id}/actions` | 传 `action`、幂等键与可选 `reason`。负责人 `approve` 或 `reject`，拒绝必填原因。指派接收人 `start` 后可 `complete`。发起人或负责人可 `withdraw` 未决事项。成功返回 200。 |
+| `GET /work-items` | 项目详情也含 `work_items`。返回冻结目标、版本、摘要、影响、发起人、处理人、状态、处理记录和 `allowed_actions`。历史按提交时间倒序。 |
+| `POST /approvals` | 限同项目已入库的 `asset`，固定版本 1。运营 `operator_review` 提交初审，负责人 `owner_adoption` 引用 `source_approval_id` 及同一目标版本，明确 `approved` 或 `rejected`。均须幂等键。初审与采纳保留独立记录。 |
+
+写入返回 `work_item_id`、`status`、`audit_id` 与 `approval`（普通指派为空）。禁止伪造审批人和摘要。越权 403，目标不属于项目或不匹配返回 409。过期决定返回 409 `target_changed`，包含 `current`、`current_version`、`differences`、原待办编号及请求号。页面核对新资料后单独决定。项目复核只更新 `reviewed_version`，不推进阶段、发放执行授权或启动制作。四类最终确认由对应业务入口接入，通用接口拒绝直接终审。
+
+`GET /api/me/tasks` 在每个项目附带最近一条本人未决 `work_item_id`。待办与 T-29 通知可定位到 `#/projects/{id}?work={work_item_id}`。通知按事件编号和接收人去重，独立维护已读状态，打开时重新校验成员权限。通知投递留待 T-29。
+
 <a id="contract-4"></a>
 
 ## 20.4 阶段推进接口
@@ -235,7 +250,7 @@
 | <a id="api-22"></a>T-22 | `GET /models`、`POST /providers/{id}/refresh-models` | 服务商、原始模型 ID、能力、核验与授权状态 |
 | <a id="api-23"></a>T-23 | `POST /jobs`、`GET /jobs/{id}` | 项目/探索授权、尝试号、候选、费用状态 |
 | <a id="api-24"></a>T-24 | `GET /projects/{id}/impact?draft_id=…` | 命中依赖、可复用项和需重审的版本 |
-| <a id="api-25"></a>T-25 | `GET /me/tasks`、各业务确认接口共用审批服务 | 目标版本、决定、审计编号、已关闭及新待办 |
+| <a id="api-25"></a>T-25 | `GET /me/tasks`、`GET/POST /projects/{id}/work-items`、`POST /projects/{id}/work-items/{work_item_id}/actions`、各业务确认接口共用审批服务 | 目标版本、决定、审计编号、已关闭及新待办 |
 | <a id="api-26"></a>T-26 | `GET /projects/{id}/timeline`、`GET /jobs/{id}/events`、`GET /audit-events`、`GET /system/errors` | 授权范围内可按 request_id 追查的事件 |
 | <a id="api-27"></a>T-27 | 内部 reserve、settle、mark_unknown 操作 | 预算占用、数量、币种或未知状态与结算分录 |
 | <a id="api-28"></a>T-28 | `POST /billing/usage-imports`、`POST /billing/charges/{id}/reconcile` | 匹配预览、差异、证据和修正分录 |

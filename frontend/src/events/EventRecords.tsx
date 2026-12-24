@@ -11,6 +11,7 @@ const actionNames: Record<string, string> = {
   assignments_transferred: "移交待办", owner_transfer_cancelled: "取消负责人移交",
   owner_recovered: "恢复负责人", project_membership_changed: "变更项目成员", project_updated: "更新项目",
   approval_decided: "记录审批决定", asset_saved: "保存素材", asset_accessed: "访问素材",
+  work_item_updated: "更新待办",
   budget_reserved: "占用额度", charge_recorded: "记录费用", billing_reconciled: "核对账目",
   export_download_issued: "签发导出下载", permission_denied: "拒绝访问",
   authorization_denied: "拒绝执行授权", authorization_revoked: "撤回执行授权",

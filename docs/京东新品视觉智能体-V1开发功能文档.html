@@ -1822,6 +1822,11 @@ tr:last-child td{border-bottom:0}
 <td>事务内执行门禁与审计，避免页面自行判断最终状态</td>
 </tr>
 <tr>
+<td><a href="../backend/work_items.py">审批与待办</a> · <a href="../backend/project_work.py">项目入口</a></td>
+<td>业务模块在项目事务内构造 <code>Workflow</code>，通过 <code>WorkItems.submit</code> 和 <code>act</code> 提交与决定</td>
+<td>入口提供固定类型、影响、锁定目标并返回安全快照的 <code>load</code>、校验资格并落库的 <code>apply</code>。业务拒绝抛出异常并回滚，过期决定在无其他业务写入时提交失效事件后返回 409。</td>
+</tr>
+<tr>
 <td><code>backend/repositories/</code></td>
 <td>逐步从现有 store.py 拆出的用户、项目、资产、任务、账本查询</td>
 <td>继续使用当前数据库访问技术，必要拆分，不复制成第二套任务库</td>
@@ -2068,7 +2073,9 @@ tr:last-child td{border-bottom:0}
 <p><code>0013_project_workspace.sql</code> 原位扩展 0009 的表，保留 UUID、创建人、版本、成员、审批和任务关联。项目补齐同店负责人、类目、规格、阶段、更新时间和创建重试键。升级时按同店唯一负责人回填，旧项目保留原状态并追加一条 <code>imported</code>，旧归档缺时间时沿用创建时间。旧项目不会补造指派或交接。应用迁移后重新执行 <code>deploy/grants.sql</code>。</p>
 <ul>
 <li>业务写入沿用 <a href="#t-02">T-02</a> 的 <code>account_instance</code> 行锁，与停用及转交串行。创建事务写项目、创建人成员、初始指派、阶段历史及审计，按店铺、创建人和 UUID 重试键唯一。移出成员时把该项目未决指派交回负责人。账号转交要求接收人对全部相关项目可见，负责人双人移交同步更新活跃项目负责人。</li>
-<li><code>account_assignments.project_id</code> 用同店外键关联项目。初始 <code>kind=project_input</code> 的 <code>target_id</code> 指项目，同项目唯一。<a href="#t-25">T-25</a> 后续写入真实工作项时，<code>target_id</code> 指具体对象，保留 <code>project_id</code> 和 <code>user_id</code>，处理完设置 <code>completed_at</code>。个人列表按项目聚合未决记录。<a href="#t-29">T-29</a> 通知另存接收人和对象，已读不改变待办。<a href="#t-21">T-21</a> 交接归档时关闭制作待办并保留独立对账。</li>
+<li><code>account_assignments.project_id</code> 用同店外键关联项目。初始 <code>kind=project_input</code> 的 <code>target_id</code> 指项目，同项目唯一。<a href="#t-25">T-25</a> 写入工作项时，<code>target_id</code> 指具体对象，保留 <code>project_id</code> 和 <code>user_id</code>，处理完设置 <code>completed_at</code>。个人列表按项目聚合未决记录。<a href="#t-29">T-29</a> 通知另存接收人和对象，已读不改变待办。<a href="#t-21">T-21</a> 交接归档时关闭制作待办并保留独立对账。</li>
+<li><code>0015_work_items.sql</code> 保留原审批与指派。既有项目的 <code>brief_version</code> 从项目版本回填，仅在资料变化时更新并清除 <code>reviewed_version</code>。旧审批无冻结摘要，保留查询，不补造可执行待办。迁移完成后重跑 <code>deploy/grants.sql</code>。</li>
+<li><code>work_items.id</code> 与对应 <code>account_assignments.id</code> 相同，同项目同类同目标仅一条未决。转交、移出与负责人移交沿用原编号。审批关联 <code>work_item_id</code> 和服务端摘要。未决版本替换时旧项进入 <code>superseded</code>，已批准版本失效时保留原决定。仅追加的 <code>work_item_events</code> 保存事件编号、处理人、接收人、原因和审计编号，外部请求另保留参数摘要及原响应，供重试和 <a href="#t-29">T-29</a> 通知关联。</li>
 <li>取消和撤销未派发队列在一个事务内完成。上传意图、授权、审批和新任务入库前锁定并核验项目。Worker 在既有派发锁内，用写入 <code>handed_off_at</code> 的事务对项目取 <code>FOR SHARE</code> 锁，提交后即释放项目锁。取消先提交时拒绝派发并释放额度。交接给供应商的记录先提交时保留原调用、用量和响应恢复。</li>
 </ul>
 
@@ -2481,6 +2488,36 @@ tr:last-child td{border-bottom:0}
 </tbody>
 </table></div>
 <p>两个列表共用 <code>q</code>（名称、类目、规格子串）、<code>stage</code>、<code>member_id</code>、<code>view</code>、<code>page</code>（从 1 起）、<code>page_size</code>（默认 20，最大 100）。响应含 <code>projects</code>、<code>counts</code>、<code>total</code>、页码与页大小。计数与分页在同一权限和筛选快照计算。已取消、已交接和旧归档归 <code>history</code>，活跃且本人有未决事项归 <code>todo</code>，剩余归 <code>in_progress</code>。全部视图 <code>all</code> 优先待办，再按更新时间和 UUID 降序。每项含 <code>stage</code>、<code>pending_count</code>、<code>todo_count</code>、<code>assignee</code>、<code>next_action</code>、<code>updated_at</code>。账号停用或移出项目后即使是创建者也不会获得项目访问权。</p>
+<h3>T-25 审批与指派</h3>
+<p>以 <code>/api/projects/{id}</code> 为前缀，需当前项目访问权。写入使用登录会话、CSRF 和独立的 UUID <code>idempotency_key</code>。同店、同人、同操作复用该键时先核验当前权限，同参返回原结果，异参返回 409。</p>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th scope="col">接口</th>
+<th scope="col">约定</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>POST /work-items</code></td>
+<td>传 <code>kind</code>、项目 UUID <code>target_id</code>、项目详情的 <code>brief_version</code> 作为 <code>target_version</code> 和幂等键。项目资料复核 <code>project_review</code> 自动交负责人。补拍 <code>reshoot</code>、修改 <code>revision</code> 还需 <code>reason</code> 与在职项目成员或负责人 <code>assignee_id</code>。成功返回 201。</td>
+</tr>
+<tr>
+<td><code>POST /work-items/{work_item_id}/actions</code></td>
+<td>传 <code>action</code>、幂等键与可选 <code>reason</code>。负责人 <code>approve</code> 或 <code>reject</code>，拒绝必填原因。指派接收人 <code>start</code> 后可 <code>complete</code>。发起人或负责人可 <code>withdraw</code> 未决事项。成功返回 200。</td>
+</tr>
+<tr>
+<td><code>GET /work-items</code></td>
+<td>项目详情也含 <code>work_items</code>。返回冻结目标、版本、摘要、影响、发起人、处理人、状态、处理记录和 <code>allowed_actions</code>。历史按提交时间倒序。</td>
+</tr>
+<tr>
+<td><code>POST /approvals</code></td>
+<td>限同项目已入库的 <code>asset</code>，固定版本 1。运营 <code>operator_review</code> 提交初审，负责人 <code>owner_adoption</code> 引用 <code>source_approval_id</code> 及同一目标版本，明确 <code>approved</code> 或 <code>rejected</code>。均须幂等键。初审与采纳保留独立记录。</td>
+</tr>
+</tbody>
+</table></div>
+<p>写入返回 <code>work_item_id</code>、<code>status</code>、<code>audit_id</code> 与 <code>approval</code>（普通指派为空）。禁止伪造审批人和摘要。越权 403，目标不属于项目或不匹配返回 409。过期决定返回 409 <code>target_changed</code>，包含 <code>current</code>、<code>current_version</code>、<code>differences</code>、原待办编号及请求号。页面核对新资料后单独决定。项目复核只更新 <code>reviewed_version</code>，不推进阶段、发放执行授权或启动制作。四类最终确认由对应业务入口接入，通用接口拒绝直接终审。</p>
+<p><code>GET /api/me/tasks</code> 在每个项目附带最近一条本人未决 <code>work_item_id</code>。待办与 <a href="#t-29">T-29</a> 通知可定位到 <code>#/projects/{id}?work={work_item_id}</code>。通知按事件编号和接收人去重，独立维护已读状态，打开时重新校验成员权限。通知投递留待 <a href="#t-29">T-29</a>。</p>
 
 <h2 id="contract-4">20.4 阶段推进接口</h2>
 <p>阶段推进使用 <code>POST /api/projects/{id}/advance</code>，由服务端调用相应业务校验。正常推进一次只变更一级。第 3、4、6 步确认接口在批准事务中调用同一推进逻辑。浏览历史步骤只切换视图，显式提交变更后才触发版本影响计算。</p>
@@ -2783,7 +2820,7 @@ tr:last-child td{border-bottom:0}
 </tr>
 <tr id="api-25">
 <td><a href="#t-25">T-25</a></td>
-<td><code>GET /me/tasks</code>、各业务确认接口共用审批服务</td>
+<td><code>GET /me/tasks</code>、<code>GET/POST /projects/{id}/work-items</code>、<code>POST /projects/{id}/work-items/{work_item_id}/actions</code>、各业务确认接口共用审批服务</td>
 <td>目标版本、决定、审计编号、已关闭及新待办</td>
 </tr>
 <tr id="api-26">
@@ -3062,6 +3099,44 @@ tr:last-child td{border-bottom:0}
 <li>本地集成提交 <code>34c03a7</code> 通过 122 项应用测试、9 项 Windows 启动器测试、空库和旧库受限角色检查。账号、项目、工作台、事件页四套 Edge 验收与同步恢复、异步轮询、超时、健康四项进程检查均退出 0。由 <code>6f103a9</code> 的真实账号和项目接口构造的合成项目库升级到 0013 后，原项目、负责人、成员、历史及任务编号均保留。派发证据的提交顺序回归覆盖取消先提交和派发先提交。独立复核进行中。 <a href="../scripts/testing/README.md#t01-projects">隔离验证命令</a></li>
 <li><a href="#ac-03">AC-03</a> 的项目隔离与终审拒绝通过。<a href="#ac-05">AC-05</a> 已可空资料保存，启用 SKU 和缺项检查由 <a href="#t-06">T-06</a> 与 <a href="#t-08">T-08</a> 接入。<a href="#ac-06">AC-06</a> 的 1→2→3→4 需检查单快照及事实与文案确认。<a href="#ac-32">AC-32</a> 的正式包下载与交接仍待 <a href="#t-21">T-21</a>。<a href="#ac-44">AC-44</a> 已验证初始指派、转交和成员撤销，通用待办、通知和交接归档由 <a href="#t-25">T-25</a>、<a href="#t-29">T-29</a> 与 <a href="#t-21">T-21</a> 接入。推进条件不足时接口返回 409。</li>
 </ul>
+<h3>T-25 审批与待办候选 · 2026-12-24</h3>
+<p>基于 <a href="#t-01">T-01</a> 集成候选 <code>73367ac</code>。隔离 PostgreSQL 17.12、S3Proxy 4.3.0 和合成供应商通过 133 项应用测试（含 11 项 <a href="#t-25">T-25</a>）、9 项启动器测试及空库、旧库受限角色迁移。前端构建、Edge 159 项目双会话与工作台验收通过。未发起真实付费调用。<a href="../scripts/testing/README.md#t25-approvals">复跑与恢复</a></p>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th scope="col">场景</th>
+<th scope="col">本次实测</th>
+<th scope="col">后续联调</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>AC-11、AC-27</td>
+<td>合成上传初审与负责人采纳分开，伪造素材 409，运营终审 403。通用接口拒绝写入四类最终确认。四类确认和冲突、排除均通过合成领域回调测试</td>
+<td><a href="#t-09">T-09</a>、<a href="#t-11">T-11</a>、<a href="#t-14">T-14</a>、<a href="#t-15">T-15</a>、<a href="#t-17">T-17</a>、<a href="#t-18">T-18</a>、<a href="#t-20">T-20</a> 接入证据、快照、验收分母和打包守卫</td>
+</tr>
+<tr>
+<td>AC-12 换版</td>
+<td>双会话编辑后旧页 409，显示新规格与版本，旧项被替换，新项未批准。同版本摘要变化也失效。审计失败时复核、待办与决定一起回滚</td>
+<td><a href="#t-11">T-11</a>、<a href="#t-24">T-24</a> 真实草稿差异及关联对象局部失效</td>
+</tr>
+<tr>
+<td>AC-16、AC-40</td>
+<td>项目资料复核不创建授权。工作台合成任务在负责人退出后继续，撤回与越界拦截、私有下载和原请求重放通过</td>
+<td><a href="#t-15">T-15</a>、<a href="#t-16">T-16</a>、<a href="#t-20">T-20</a>、<a href="#t-27">T-27</a> 核对真实条款、正式批次、跨批交付及越界新待办</td>
+</tr>
+<tr>
+<td>AC-42 追加</td>
+<td>样例周期从 2 轮增至 3 轮，同号重放不重复增加。拒绝留因、撤回后禁止批准，另测同号并发批准一次</td>
+<td><a href="#t-19">T-19</a>、<a href="#t-27">T-27</a> 接入真实周期、费用与未用授权撤回、第三轮后暂停</td>
+</tr>
+<tr>
+<td>AC-44 待办</td>
+<td>新会话恢复待办，转交保留编号，未转交时停用被阻止。负责人移交撤销旧会话，项目取消关闭待办，其他项目运营不可读</td>
+<td><a href="#t-29">T-29</a> 按事件关联通知并独立标已读，<a href="#t-21">T-21</a> 正式交接归档</td>
+</tr>
+</tbody>
+</table></div>
 <h3>M0 与 M1 候选验证</h3>
 <ul>
 <li><a href="#t-31">T-31</a>/<a href="#t-26">T-26</a> 候选包含数据库迁移、独立 Web/Worker、就绪诊断、内部存储路由、任务恢复围栏和受权限控制的事件查询与导出。</li>

@@ -7,6 +7,7 @@ from uuid import UUID
 from psycopg2.extras import RealDictCursor
 
 from backend.events import AuditOutcome, ErrorCode, EventAccess, EventContext, ObjectType, append_audit_event
+from backend.work_items import transfer_assignments
 
 
 def password_hash(password: str, salt=None) -> str:
@@ -317,8 +318,7 @@ class Accounts:
             INSERT INTO project_stage_events(store_id,project_id,actor_id,action,stage,status,version,changed_fields)
             SELECT store_id,id,%s,'reassigned',stage,status,version,ARRAY['assignee'] FROM changed""",
             self.store_id, source, self.actor["id"])
-        self.execute("""UPDATE account_assignments SET user_id=%s
-                        WHERE store_id=%s AND user_id=%s AND completed_at IS NULL""", target, self.store_id, source)
+        transfer_assignments(self, source, target)
 
     def reassign_member(self, user_id, data):
         self.operator(user_id, data.expected_version, "active")

@@ -10,6 +10,7 @@ from backend.accounts import Accounts
 from backend.event_routes import request_id_for
 from backend.permissions import PermissionDenied
 from backend.projects import Projects, ProjectError, STAGES
+from backend.work_items import Superseded
 
 
 class Input(BaseModel):
@@ -90,7 +91,14 @@ def project_router(store, server, require_schema):
                 if not accounts.authenticate(request.cookies.get("jd_session"), touch=False):
                     raise ProjectError(401, "login_required", "请先登录")
                 service = Projects(accounts)
-                yield service
+                conflict = None
+                try:
+                    yield service
+                except Superseded as exc:
+                    # The 409 must not roll back the committed invalidation and audit.
+                    conflict = exc
+            if conflict:
+                raise conflict
         except PermissionDenied as exc:
             store.record_permission_denial(request_id=request_id, access=service.access,
                 action="project", project_id=request.path_params.get("project_id"), reason=exc.reason)
@@ -146,4 +154,6 @@ def project_router(store, server, require_schema):
         with transaction(request) as service:
             return service.membership(str(project_id), str(user_id), expected_version, remove=True)
 
+    from backend.project_work import install_work_routes
+    install_work_routes(router, transaction)
     return router
