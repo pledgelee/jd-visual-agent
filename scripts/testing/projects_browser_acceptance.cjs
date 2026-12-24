@@ -154,6 +154,9 @@ async function run(browser) {
   await operator.reload();
   await heading(operator,"三色抽纸盒");
   assert.equal(await field(operator,"主推规格").inputValue(),"小号");
+  await require("./products_browser_acceptance.cjs")({
+    owner, operator, other, url, field, button, link, observe, data, capture,
+  });
   await owner.reload();
   owner.on("dialog",dialog => dialog.accept());
   await observe(owner,"DELETE",url+"/members/"+uid,200,()=>button(owner,"移出成员").click());

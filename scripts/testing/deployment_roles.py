@@ -100,7 +100,19 @@ def check_accounts(recovery_env):
         draft_path = f"/api/projects/{draft['id']}"
         checked_json(operator.patch(draft_path, headers=operator_headers,
                                     json={"category": "合成类目", "expected_version": 1}))
-        checked_json(owner.post(draft_path + "/cancel", headers=headers, json={"expected_version": 2}))
+        sku = checked_json(operator.post(draft_path + "/skus", headers=operator_headers, json={
+            "expected_version": 2, "idempotency_key": str(uuid4()), "code": "S1",
+            "color": "蓝", "specification": "大号"}), 201)["sku"]
+        item = draft_path + "/skus/" + sku["id"]
+        checked_json(operator.patch(item, headers=operator_headers, json={
+            "expected_version": 3, "idempotency_key": str(uuid4()), "color": "浅蓝"}))
+        source = checked_json(operator.post(draft_path + "/parameter-drafts", headers=operator_headers, json={
+            "expected_version": 4, "idempotency_key": str(uuid4()), "field_name": "长度", "unit": "mm",
+            "sku_ids": [sku["id"]], "raw_value": "约 10", "normalized_value": "10",
+            "source_type": "manual", "source_ref": "样品记录"}), 201)["parameter_draft"]
+        impact = checked_json(owner.get(item + "/impact?expected_version=5"))
+        assert impact["parameter_draft_ids"] == [source["id"]] and not impact["can_disable"]
+        checked_json(owner.post(draft_path + "/cancel", headers=headers, json={"expected_version": 5}))
         assert checked_json(operator.get("/api/me/tasks?view=history"))["total"] == 1
         assert [p["id"] for p in checked_json(owner.get("/api/projects"))["projects"]] == [project["id"]]
         checked_json(owner.delete(draft_path + "/members/" + active["id"], headers=headers))
@@ -284,12 +296,17 @@ def main():
     deny("INSERT INTO owner_recoveries DEFAULT VALUES")
     deny("UPDATE account_instance SET store_id = store_id")
     deny("DELETE FROM events WHERE false")
+    deny("DELETE FROM project_skus WHERE false")
+    deny("UPDATE parameter_drafts SET unit='mm' WHERE false")
+    deny("DELETE FROM parameter_draft_skus WHERE false")
+    deny("UPDATE product_write_receipts SET result='{}' WHERE false")
     deny("SELECT * FROM audit_events")
     deny("SELECT setval('event_ids', 1)")
     with patch.dict(os.environ, recovery_env, clear=True):
         verify_role(RECOVERY_ROLE, can_create=False)
         deny("SELECT action FROM events")
         deny("SELECT * FROM generation_jobs")
+        deny("SELECT * FROM parameter_drafts")
         deny("SELECT id FROM generation_provider_attempts")
         deny("SELECT id FROM generation_asset_intents")
         deny("UPDATE users SET role = role WHERE false")

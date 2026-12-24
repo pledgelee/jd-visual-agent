@@ -105,6 +105,36 @@
 
 两个列表共用 `q`（名称、类目、规格子串）、`stage`、`member_id`、`view`、`page`（从 1 起）、`page_size`（默认 20，最大 100）。响应含 `projects`、`counts`、`total`、页码与页大小。计数与分页在同一权限和筛选快照计算。已取消、已交接和旧归档归 `history`，活跃且本人有未决事项归 `todo`，剩余归 `in_progress`。全部视图 `all` 优先待办，再按更新时间和 UUID 降序。每项含 `stage`、`pending_count`、`todo_count`、`assignee`、`next_action`、`updated_at`。账号停用或移出项目后即使是创建者也不会获得项目访问权。
 
+### 商品资料（T-06 M1）
+
+在“我的任务”打开项目的“资料输入”。`GET /api/projects/{id}` 返回同一版本的 `project.skus`、`enabled_sku_count` 和 `parameter_drafts`。下表路径均相对 `/api/projects/{id}`。负责人可访问本店项目，运营须为有效项目成员。归档项目仅可回看。所有下列请求都要带项目版本 `expected_version`，GET 放在查询参数，写入放在 JSON 正文并携带 UUID `idempotency_key`。写入使用会话 CSRF。
+
+| 方法及路径 | 输入及结果 |
+|---|---|
+| `GET /skus`、`GET /parameter-drafts` | 返回对应数组、`project_version`、`total`、`page` 和 `page_size`，按创建时间与 UUID 排序。默认从第 1 页起每页 20 条，最多 100 条。 |
+| `POST /skus` | 必填 `code`、`color`、`specification`，可填 `supplier`。新增默认启用，201 返回 `sku`。项目内同号返回 409 `sku_code_taken`，含停用编号。 |
+| `GET /skus/{sku_id}/impact` | 返回 `project_version`、`sku_id`、`parameter_draft_ids` 和 `can_disable`。M1 仅计算手工草稿引用。 |
+| `PATCH /skus/{sku_id}` | 传要修改的上述字段或布尔值 `enabled`。末个启用项不得停用，返回 409 `last_enabled_sku`。存在引用时先查看影响，再传 `acknowledge_impact:true` 确认停用，否则返回 409 `sku_referenced` 与 `impact`。重新启用沿用原 UUID。 |
+| `POST /parameter-drafts` | 追加候选，201 返回 `parameter_draft`。示例见下。只接受本项目启用且不重复的 SKU。缺单位、空来源、跨项目关联或提交文件版本均返回 422。 |
+
+```json
+{
+  "expected_version": 4,
+  "idempotency_key": "4f7f0188-b9c3-4def-8977-547ec57a3683",
+  "field_name": "长度",
+  "raw_value": "约 12 厘米",
+  "normalized_value": "120",
+  "unit": "mm",
+  "sku_ids": ["de117203-8523-4751-ba14-e4bcdc212067"],
+  "source_type": "supplier",
+  "source_ref": "供应商说明第 3 行"
+}
+```
+
+来源类别支持 `supplier`、`measured`、`manual`。保留原文空白。规范值和单位由录入者填写，无量纲可填写“无量纲”。同一 SKU、同一字段名（忽略大小写）的规范值文本或单位不同，候选的 `conflict_sku_ids` 列出重叠的 SKU。系统不自动转换单位或选择事实。T-04 提供文件版本后再开放 `POST /parameter-imports` 的 CSV/XLSX 预览、行级修正与确认，T-10 和 T-11 负责事实引用与裁决。
+
+写入成功还返回当前 `project`、本次生效的 `applied_version` 和 `replayed`。网络中断后沿用原键和正文重试，重新核权后返回原操作结果及项目现状。异参同键返回 409 `idempotency_conflict`。新请求遇到过期项目版本时返回 409 `version_conflict`、`current_version`、`current` 及 `differences`。页面保留输入，由成员核对后重新提交。
+
 <a id="contract-4"></a>
 
 ## 20.4 阶段推进接口
@@ -122,7 +152,7 @@
 
 进入事实成功时，响应包含 project_version、stage、evidence_snapshot_id、blockers、allowed_actions 和 timeline_event_id。进入创意需带事实确认结果，进入交付需带最终确认结果，服务端核对这些对象是否属于当前项目与生效版本。
 
-**当前联调边界**　T-01 的 `advance` 校验对象、版本和相邻阶段。浏览七步不会调用它。新项目可空资料保存。T-06 的 `/projects/{id}/skus` 和 T-08 的检查资料或明确缺失项尚未提供，进入补拍返回 409 和 `sku_and_materials` 阻塞。T-09 需核验同项目生效检查单才能冻结证据。后续确认步骤需接入对应领域对象，仅凭前端字段、通用审批或下载记录不能放行。T-21 仅在有效正式包交接事务中登记完成与归档。当前没有阶段成功推进或完成接口可用。
+**当前联调边界**　T-01 的 `advance` 校验对象、版本和相邻阶段。浏览七步不会调用它。新项目可空资料保存。进入补拍时，服务端统计实际启用 SKU，缺少时返回 409 `stage_blocked` 和 `sku_required`，已有启用 SKU 时返回 `checklist_required`，待 T-08 接入适用模板与缺项清单。T-09 需核验同项目生效检查单才能冻结证据。后续确认步骤需接入对应领域对象，仅凭前端字段、通用审批或下载记录不能放行。T-21 仅在有效正式包交接事务中登记完成与归档。当前没有阶段成功推进或完成接口可用。
 
 <a id="contract-5"></a>
 
@@ -216,7 +246,7 @@
 | <a id="api-03"></a>T-03 | `GET /auth/session`、服务端 require_permission | 当前用户、角色、项目可用操作或 401/403 |
 | <a id="api-04"></a>T-04 | `POST /assets/{id}/versions`、`GET /assets/{id}/impact` | 版本、访问级别、可见引用和影响对象 |
 | <a id="api-05"></a>T-05 | `POST /brand-profiles/{id}/versions`、`POST /category-rules/{id}/versions` | 品牌及类目规则版本、核验状态、变更摘要 |
-| <a id="api-06"></a>T-06 | `POST /projects/{id}/skus`、`POST /projects/{id}/parameter-imports` | SKU、预览编号、错误行、来源候选。确认导入后落草稿 |
+| <a id="api-06"></a>T-06 | `POST /projects/{id}/skus`、`POST /projects/{id}/parameter-drafts` | M1 维护 SKU 与手工来源候选。M2 的 `parameter-imports` 提供预览编号、错误行和确认导入 |
 | <a id="api-07"></a>T-07 | `POST /upload-sessions`、`PUT /upload-sessions/{id}/files/{file}/parts/{part}`、`POST /upload-sessions/{id}/complete` | 已传分片、逐文件校验结果、版本或重复绑定记录 |
 | <a id="api-08"></a>T-08 | `POST /projects/{id}/evidence/check`、`POST /projects/{id}/reshoot-tasks` | 覆盖矩阵、缺口、指导、处理人与待办 |
 | <a id="api-09"></a>T-09 | `POST /evidence-items/{id}/reviews`、`POST /projects/{id}/advance` | 初审或采纳记录、冻结证据版本或缺项 |

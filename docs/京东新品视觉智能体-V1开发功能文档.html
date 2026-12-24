@@ -1431,6 +1431,7 @@ tr:last-child td{border-bottom:0}
 
 <h3 id="t-06">T-06 商品、SKU 和参数录入</h3><div class="destination"><a href="#f-06">功能定义</a><a href="#api-06">接口与返回值</a><a href="#tasks">任务索引</a></div>
 <p>关联 <a href="#f-06">F-06</a>。M1 先实现项目内 SKU 和手工参数草稿。M2 接入 <a href="#t-04">T-04</a> 的文件版本后完成表格导入与来源绑定。</p>
+<p>M1 在项目的“资料输入”中按实际颜色和规格逐条添加 SKU。新项目可空存，首个 SKU 默认启用。停用前核对受影响的参数草稿，停用后仍保留编号、草稿和来源。手工录入每次追加一条带来源的候选，同一 SKU 和字段的异值标为待裁决。补拍清单、必需项保护和事实确认按对应任务联调。</p>
 <p>业务流程为建项目 → 添加规格与 SKU → 手工/表格导入参数 → 预览修正 → 保存来源草稿。</p>
 <ol>
 <li><strong>数据迁移</strong>　SKU 编号、颜色/规格属性、启用状态与参数草稿分表，参数保存原文、规范值、单位、适用 SKU 和来源。</li>
@@ -2071,6 +2072,35 @@ tr:last-child td{border-bottom:0}
 <li><code>account_assignments.project_id</code> 用同店外键关联项目。初始 <code>kind=project_input</code> 的 <code>target_id</code> 指项目，同项目唯一。<a href="#t-25">T-25</a> 后续写入真实工作项时，<code>target_id</code> 指具体对象，保留 <code>project_id</code> 和 <code>user_id</code>，处理完设置 <code>completed_at</code>。个人列表按项目聚合未决记录。<a href="#t-29">T-29</a> 通知另存接收人和对象，已读不改变待办。<a href="#t-21">T-21</a> 交接归档时关闭制作待办并保留独立对账。</li>
 <li>取消和撤销未派发队列在一个事务内完成。上传意图、授权、审批和新任务入库前锁定并核验项目。Worker 在既有派发锁内，用写入 <code>handed_off_at</code> 的事务对项目取 <code>FOR SHARE</code> 锁，提交后即释放项目锁。取消先提交时拒绝派发并释放额度。交接给供应商的记录先提交时保留原调用、用量和响应恢复。</li>
 </ul>
+<h3>T-06 商品资料与来源草稿</h3>
+<p>增量迁移 <a href="../migrations/0014_project_products.sql">0014_project_products.sql</a> 只建新表和索引，保留旧项目、成员、版本、历史及待办，不推断商品编号。部署时先备份，迁移后重跑 <a href="../deploy/grants.sql">grants.sql</a>。若需回退，停止写入并将迁移前数据库副本与相应版本的应用一同恢复。保留升级后副本供核对新增草稿。</p>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th scope="col">表</th>
+<th scope="col">约束与用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>project_skus</code></td>
+<td>以同店外键关联项目，项目内编号去掉首尾空格后按小写唯一，停用仍占号。UUID 用于引用。运行角色只能更新编号、颜色、规格、供应商和启用标记。</td>
+</tr>
+<tr>
+<td><code>parameter_drafts</code></td>
+<td>每条候选保存项目、创建人、时间、字段、原文、规范值、单位、来源类别及文字引用。<a href="#t-04">T-04</a> 接入前 <code>asset_version_id</code> 只允许空，接入时改用同项目版本外键。</td>
+</tr>
+<tr>
+<td><code>parameter_draft_skus</code></td>
+<td>两组复合外键保证候选与适用 SKU 属于同一项目。按项目和 SKU 建反查索引，停用不移除关联。</td>
+</tr>
+<tr>
+<td><code>product_write_receipts</code></td>
+<td>以店铺、操作者、操作和 UUID 重试键唯一，保存含项目、目标、版本的请求摘要与操作结果。运行角色对回执、候选和适用范围仅可读和追加。</td>
+</tr>
+</tbody>
+</table></div>
+<p>产品写入沿用项目事务和账号行锁。持锁后重新鉴权，核对项目版本、启用数量和引用，写入业务记录、项目新版本、阶段历史、<a href="#t-26">T-26</a> 审计及重试回执。客户端不传入启用数量或裁决结论。查询在同一只读快照中返回资料，<a href="#t-10">T-10</a> 可按草稿和 SKU 的 UUID 追溯来源。</p>
 
 <h2 id="chapter-11">11. 数据对象与一致性约束</h2>
 <div class="table-wrap" tabindex="0"><table>
@@ -2481,6 +2511,52 @@ tr:last-child td{border-bottom:0}
 </tbody>
 </table></div>
 <p>两个列表共用 <code>q</code>（名称、类目、规格子串）、<code>stage</code>、<code>member_id</code>、<code>view</code>、<code>page</code>（从 1 起）、<code>page_size</code>（默认 20，最大 100）。响应含 <code>projects</code>、<code>counts</code>、<code>total</code>、页码与页大小。计数与分页在同一权限和筛选快照计算。已取消、已交接和旧归档归 <code>history</code>，活跃且本人有未决事项归 <code>todo</code>，剩余归 <code>in_progress</code>。全部视图 <code>all</code> 优先待办，再按更新时间和 UUID 降序。每项含 <code>stage</code>、<code>pending_count</code>、<code>todo_count</code>、<code>assignee</code>、<code>next_action</code>、<code>updated_at</code>。账号停用或移出项目后即使是创建者也不会获得项目访问权。</p>
+<h3>商品资料（T-06 M1）</h3>
+<p>在“我的任务”打开项目的“资料输入”。<code>GET /api/projects/{id}</code> 返回同一版本的 <code>project.skus</code>、<code>enabled_sku_count</code> 和 <code>parameter_drafts</code>。下表路径均相对 <code>/api/projects/{id}</code>。负责人可访问本店项目，运营须为有效项目成员。归档项目仅可回看。所有下列请求都要带项目版本 <code>expected_version</code>，GET 放在查询参数，写入放在 JSON 正文并携带 UUID <code>idempotency_key</code>。写入使用会话 CSRF。</p>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th scope="col">方法及路径</th>
+<th scope="col">输入及结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET /skus</code>、<code>GET /parameter-drafts</code></td>
+<td>返回对应数组、<code>project_version</code>、<code>total</code>、<code>page</code> 和 <code>page_size</code>，按创建时间与 UUID 排序。默认从第 1 页起每页 20 条，最多 100 条。</td>
+</tr>
+<tr>
+<td><code>POST /skus</code></td>
+<td>必填 <code>code</code>、<code>color</code>、<code>specification</code>，可填 <code>supplier</code>。新增默认启用，201 返回 <code>sku</code>。项目内同号返回 409 <code>sku_code_taken</code>，含停用编号。</td>
+</tr>
+<tr>
+<td><code>GET /skus/{sku_id}/impact</code></td>
+<td>返回 <code>project_version</code>、<code>sku_id</code>、<code>parameter_draft_ids</code> 和 <code>can_disable</code>。M1 仅计算手工草稿引用。</td>
+</tr>
+<tr>
+<td><code>PATCH /skus/{sku_id}</code></td>
+<td>传要修改的上述字段或布尔值 <code>enabled</code>。末个启用项不得停用，返回 409 <code>last_enabled_sku</code>。存在引用时先查看影响，再传 <code>acknowledge_impact:true</code> 确认停用，否则返回 409 <code>sku_referenced</code> 与 <code>impact</code>。重新启用沿用原 UUID。</td>
+</tr>
+<tr>
+<td><code>POST /parameter-drafts</code></td>
+<td>追加候选，201 返回 <code>parameter_draft</code>。示例见下。只接受本项目启用且不重复的 SKU。缺单位、空来源、跨项目关联或提交文件版本均返回 422。</td>
+</tr>
+</tbody>
+</table></div>
+<pre><code class="language-json">{
+  "expected_version": 4,
+  "idempotency_key": "4f7f0188-b9c3-4def-8977-547ec57a3683",
+  "field_name": "长度",
+  "raw_value": "约 12 厘米",
+  "normalized_value": "120",
+  "unit": "mm",
+  "sku_ids": ["de117203-8523-4751-ba14-e4bcdc212067"],
+  "source_type": "supplier",
+  "source_ref": "供应商说明第 3 行"
+}
+</code></pre>
+<p>来源类别支持 <code>supplier</code>、<code>measured</code>、<code>manual</code>。保留原文空白。规范值和单位由录入者填写，无量纲可填写“无量纲”。同一 SKU、同一字段名（忽略大小写）的规范值文本或单位不同，候选的 <code>conflict_sku_ids</code> 列出重叠的 SKU。系统不自动转换单位或选择事实。<a href="#t-04">T-04</a> 提供文件版本后再开放 <code>POST /parameter-imports</code> 的 CSV/XLSX 预览、行级修正与确认，<a href="#t-10">T-10</a> 和 <a href="#t-11">T-11</a> 负责事实引用与裁决。</p>
+<p>写入成功还返回当前 <code>project</code>、本次生效的 <code>applied_version</code> 和 <code>replayed</code>。网络中断后沿用原键和正文重试，重新核权后返回原操作结果及项目现状。异参同键返回 409 <code>idempotency_conflict</code>。新请求遇到过期项目版本时返回 409 <code>version_conflict</code>、<code>current_version</code>、<code>current</code> 及 <code>differences</code>。页面保留输入，由成员核对后重新提交。</p>
 
 <h2 id="contract-4">20.4 阶段推进接口</h2>
 <p>阶段推进使用 <code>POST /api/projects/{id}/advance</code>，由服务端调用相应业务校验。正常推进一次只变更一级。第 3、4、6 步确认接口在批准事务中调用同一推进逻辑。浏览历史步骤只切换视图，显式提交变更后才触发版本影响计算。</p>
@@ -2492,7 +2568,7 @@ tr:last-child td{border-bottom:0}
 }
 </code></pre>
 <p>进入事实成功时，响应包含 project_version、stage、evidence_snapshot_id、blockers、allowed_actions 和 timeline_event_id。进入创意需带事实确认结果，进入交付需带最终确认结果，服务端核对这些对象是否属于当前项目与生效版本。</p>
-<p><strong>当前联调边界</strong>　<a href="#t-01">T-01</a> 的 <code>advance</code> 校验对象、版本和相邻阶段。浏览七步不会调用它。新项目可空资料保存。<a href="#t-06">T-06</a> 的 <code>/projects/{id}/skus</code> 和 <a href="#t-08">T-08</a> 的检查资料或明确缺失项尚未提供，进入补拍返回 409 和 <code>sku_and_materials</code> 阻塞。<a href="#t-09">T-09</a> 需核验同项目生效检查单才能冻结证据。后续确认步骤需接入对应领域对象，仅凭前端字段、通用审批或下载记录不能放行。<a href="#t-21">T-21</a> 仅在有效正式包交接事务中登记完成与归档。当前没有阶段成功推进或完成接口可用。</p>
+<p><strong>当前联调边界</strong>　<a href="#t-01">T-01</a> 的 <code>advance</code> 校验对象、版本和相邻阶段。浏览七步不会调用它。新项目可空资料保存。进入补拍时，服务端统计实际启用 SKU，缺少时返回 409 <code>stage_blocked</code> 和 <code>sku_required</code>，已有启用 SKU 时返回 <code>checklist_required</code>，待 <a href="#t-08">T-08</a> 接入适用模板与缺项清单。<a href="#t-09">T-09</a> 需核验同项目生效检查单才能冻结证据。后续确认步骤需接入对应领域对象，仅凭前端字段、通用审批或下载记录不能放行。<a href="#t-21">T-21</a> 仅在有效正式包交接事务中登记完成与归档。当前没有阶段成功推进或完成接口可用。</p>
 
 <h2 id="contract-5">20.5 费用授权与任务关联</h2>
 <p>负责人调用 <code>POST /api/batch-plans/{id}/approve</code> 时带入当前版本。响应包含批准的 plan_hash、budget_authorization_id、限制、剩余额度与允许动作。运营或负责人通过 <code>POST /api/batch-plans/{id}/start</code> 发起执行。服务端用同一计划版本防止跨用户重复启动。</p>
@@ -2688,8 +2764,8 @@ tr:last-child td{border-bottom:0}
 </tr>
 <tr id="api-06">
 <td><a href="#t-06">T-06</a></td>
-<td><code>POST /projects/{id}/skus</code>、<code>POST /projects/{id}/parameter-imports</code></td>
-<td>SKU、预览编号、错误行、来源候选。确认导入后落草稿</td>
+<td><code>POST /projects/{id}/skus</code>、<code>POST /projects/{id}/parameter-drafts</code></td>
+<td>M1 维护 SKU 与手工来源候选。M2 的 <code>parameter-imports</code> 提供预览编号、错误行和确认导入</td>
 </tr>
 <tr id="api-07">
 <td><a href="#t-07">T-07</a></td>
@@ -3056,6 +3132,39 @@ tr:last-child td{border-bottom:0}
 <p>早期需求访谈、六份专题报告及交叉评审可在<a href="https://github.com/pledgelee/jd-visual-agent/blob/6652275fda9385f9bd781241315bcb313c9ddec9/docs/archive/README.md">初始化提交的历史资料索引</a>中查阅。执行规则以第 16 节和<a href="adr/README.md">负责人决策记录</a>为准。</p><h2 id="doc-progress">开发进度</h2>
 <p>2026-12-24 核对 GitHub 时，32 张 V1 工单中，<a href="#t-26">T-26</a>、<a href="#t-02">T-02</a>、<a href="#t-03">T-03</a> 已关闭，<a href="#t-01">T-01</a> 已开工，<a href="#t-31">T-31</a> 继续跟踪现场验收。直接依赖及当前状态见<a href="engineering/issues.md">工单索引</a>和 <a href="https://github.com/pledgelee/jd-visual-agent/issues">GitHub Issues</a>。</p>
 <p>首批代码由 PR #35 合入 <code>main</code> 的 <code>6f103a9</code>，包含 <a href="#t-31">T-31</a>/<a href="#t-26">T-26</a> 运行与事件基础及 <a href="#t-02">T-02</a>/<a href="#t-03">T-03</a> 账号和权限。目标主机、正式 MinIO 策略和三色商品首测尚待现场验收。 <a href="https://github.com/pledgelee/jd-visual-agent/pull/35">集成 PR</a></p>
+<h3>T-06 商品和参数草稿 · M1 隔离验收 · 2026-12-24</h3>
+<p>在已合入 <a href="#t-01">T-01</a> 的本地候选 <code>73367ac</code> 上实施 <a href="https://github.com/pledgelee/jd-visual-agent/issues/6">#6</a>。核对时 GitHub 直接依赖 #5 仍开放，两个工单均无评论。迁移 0014 在空库、旧库及保留待办的 0013 项目上验证。129 项应用测试（含 7 项商品测试）、9 项启动器测试、13 项派发与恢复子集、受限迁移、生产构建及账号、项目、工作台三套 Edge 验收均通过。全程使用合成数据与隔离 PostgreSQL、S3Proxy，无真实付费调用。<a href="../scripts/testing/README.md#t06-products">复跑命令与脱敏结果</a></p>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th scope="col">场景</th>
+<th scope="col">M1 实测</th>
+<th scope="col">仍需联调</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="#ac-05">AC-05</a></td>
+<td>零实拍可保存。空项目提示缺 SKU，实际启用后只提示缺适用检查模板，未关闭资料待办</td>
+<td><a href="#t-08">T-08</a> 生成含全部缺口的清单并接入阶段推进</td>
+</tr>
+<tr>
+<td><a href="#ac-08">AC-08</a></td>
+<td>手工缺单位拒绝。供应商 120 mm 和实测 119 mm 分别保留，按共同适用 SKU 标记待裁决</td>
+<td><a href="#t-04">T-04</a> 文件版本及 CSV/XLSX 预览、逐行校验和来源绑定。<a href="#t-10">T-10</a>、<a href="#t-11">T-11</a> 写事实、裁决并拦截未裁决确认</td>
+</tr>
+<tr>
+<td><a href="#ac-10">AC-10</a></td>
+<td>项目内编号唯一。末个启用 SKU 不可停用，有引用时核对影响并确认，保留历史来源</td>
+<td><a href="#t-08">T-08</a>、<a href="#t-09">T-09</a> 接入必需 SKU 与真实功能镜头。<a href="#t-14">T-14</a>、<a href="#t-18">T-18</a> 按项目清单冻结首测三色及验收分母，<a href="#t-24">T-24</a> 扩展引用影响</td>
+</tr>
+<tr>
+<td><a href="#ac-12">AC-12</a></td>
+<td>双端写入返回 409 和版本差异，保留输入并由用户核对重提。并发停用只成功一次</td>
+<td><a href="#t-11">T-11</a>、<a href="#t-25">T-25</a> 联调负责人确认期间的草稿变更和审批过期</td>
+</tr>
+</tbody>
+</table></div>
 <h3>T-01 项目候选 · 2026-12-24</h3>
 <ul>
 <li>实现分支 <code>efa1b33</code> 的第 0013 号迁移通过隔离 PostgreSQL 17.12、S3Proxy 4.3.0 空库与旧库受限角色检查。负责人及运营均可创建项目，初始资料待办进入账号转交与停用检查。取消项目后停止新任务、上传、授权和审批，已派发结果仍可保存。</li>
@@ -3095,8 +3204,8 @@ tr:last-child td{border-bottom:0}
 <tbody>
 <tr>
 <td>七步页面、我的任务</td>
-<td>登录后读取真实项目、个人待办与历史，七步只切换浏览视图</td>
-<td><a href="#t-06">T-06</a>、<a href="#t-08">T-08</a>、<a href="#t-25">T-25</a> 接入 SKU、缺项和通用待办</td>
+<td>登录后读取项目、个人待办与历史。资料输入可维护 SKU 和手工来源草稿，浏览七步不改变阶段</td>
+<td><a href="#t-04">T-04</a>、<a href="#t-08">T-08</a>、<a href="#t-25">T-25</a> 接入文件版本、缺项和通用待办</td>
 </tr>
 <tr>
 <td>生图工作台</td>

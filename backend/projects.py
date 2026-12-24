@@ -12,7 +12,7 @@ STAGES = ("input", "shoot", "facts", "creative", "batch", "review", "delivery")
 # Replaced by checks against saved domain objects as their producers land.
 # A project description, a generic T-03 review or a download is never evidence.
 REQUIREMENTS = {
-    "input": ("sku_and_materials", "需启用至少一个 SKU，并登记可检查资料或明确缺失项", "完善商品资料"),
+    "input": ("checklist_required", "已有启用 SKU，待接入适用的补拍检查模板", "完善商品资料"),
     "shoot": ("evidence_snapshot", "待补拍检查通过并冻结证据", "检查补拍资料"),
     "facts": ("fact_confirmation", "待负责人确认当前商品事实与文案", "确认商品事实"),
     "creative": ("creative_confirmation", "待负责人确认当前创意样稿与分镜", "确认创意样稿"),
@@ -31,6 +31,8 @@ class ProjectError(Exception):
 def blockers(project):
     if project["archived_at"]:
         return []
+    if project["stage"] == "input" and not project["enabled_sku_count"]:
+        return [dict(code="sku_required", reason="请先添加至少一个启用的 SKU", action="录入 SKU")]
     code, reason, action = REQUIREMENTS[project["stage"]]
     return [dict(code=code, reason=reason, action=action)]
 
@@ -40,6 +42,7 @@ def blockers(project):
 LIST = """
 WITH related AS (
     SELECT p.id, p.store_id, p.name, p.category, p.specification, p.stage, p.status, p.version,
+           (SELECT count(*) FROM project_skus s WHERE s.project_id=p.id AND s.enabled) AS enabled_sku_count,
            p.created_by, p.owner_id, p.created_at, p.updated_at, p.archived_at, u.display_name AS owner_name,
            m.user_id IS NOT NULL AS joined, a.pending_count, a.todo_count, a.assignee, a.assignee_id
     FROM projects p JOIN users u ON u.id=p.owner_id
@@ -126,7 +129,27 @@ class Projects:
                WHERE a.project_id=%s AND a.completed_at IS NULL) AS assignments,
               (SELECT json_agg(e ORDER BY e.version DESC) FROM project_stage_events e
                WHERE e.project_id=%s) AS timeline""", pid, pid, pid))
+        project["skus"] = self.db.one("""SELECT coalesce(json_agg(s ORDER BY created_at,id),'[]') AS skus
+            FROM project_skus s WHERE project_id=%s""", pid)["skus"]
+        project["parameter_drafts"] = self.parameter_drafts(pid)
         return project
+
+    def parameter_drafts(self, pid):
+        rows = self.db.one("""SELECT coalesce(json_agg(d ORDER BY d.created_at,d.id),'[]') AS drafts FROM (
+            SELECT p.*,array_agg(s.sku_id ORDER BY s.sku_id) AS sku_ids
+            FROM parameter_drafts p JOIN parameter_draft_skus s
+              ON p.project_id=s.project_id AND p.id=s.draft_id
+            WHERE p.project_id=%s GROUP BY p.id) d""", pid)["drafts"]
+        # Candidates are immutable. Never choose a winner or infer unit conversions.
+        values = {}
+        for row in rows:
+            for sku_id in row["sku_ids"]:
+                key = (sku_id, row["field_name"].casefold())
+                values.setdefault(key, set()).add((row["normalized_value"], row["unit"]))
+        for row in rows:
+            row["conflict_sku_ids"] = [s for s in row["sku_ids"]
+                                       if len(values[s, row["field_name"].casefold()]) > 1]
+        return rows
 
     def record(self, pid, action, fields, *, member_action=None, member_id=None):
         row = self.db.one("""INSERT INTO project_stage_events
