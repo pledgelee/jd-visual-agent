@@ -78,6 +78,8 @@ async function login(page, username, password, role, retryBootstrap = false) {
   if (role) {
     assert.equal(body.user.role, role);
     await button(page, "退出").waitFor();
+    await heading(page, "我的任务").waitFor();
+    await page.getByRole("link", { name: "账号设置" }).click();
     return body.user;
   }
   assert.equal(body.code, "invalid_credentials");

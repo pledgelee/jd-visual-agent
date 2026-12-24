@@ -1,5 +1,6 @@
 """T-03 permission and execution authorization seams."""
 
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -41,7 +42,7 @@ class PermissionProvider(RecordingProvider):
 
 
 @unittest.skipUnless(os.environ.get("JD_QA_ROOT"), "requires scripts/testing/local_services.py")
-class PermissionApiTests(unittest.TestCase):
+class ProjectApiFixture(unittest.TestCase):
     def setUp(self):
         self.schema = "permissions_" + uuid4().hex
         self.env = patch.dict(os.environ, {
@@ -97,6 +98,8 @@ class PermissionApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()["project"]["id"]
 
+
+class PermissionApiTests(ProjectApiFixture):
     def generation(self):
         directory = tempfile.TemporaryDirectory(dir=os.environ["JD_QA_ROOT"])
         self.addCleanup(directory.cleanup)
@@ -321,6 +324,102 @@ class PermissionApiTests(unittest.TestCase):
         owner = self.new_client()
         self.login(owner, "owner", OWNER_PASSWORD)
         return owner
+
+    def test_cancel_project_preserves_dispatched_usage_and_recovery_but_stops_new_work(self):
+        worker, provider = self.generation()
+        self.enterContext(patch.dict(os.environ, {"JD_GENERATION_DATA": str(worker.data_dir)}))
+        owner = self.new_owner_client()
+        project = self.project()
+        url = "/api/projects/" + project
+        grant = self.grant(project)
+        original = self.job_input(project, grant, idempotency_key=str(uuid4()))
+        job = owner.post("/api/jobs", json=original).json()["job"]["id"]
+        with patch.object(self.store, "save_asset", side_effect=StorageUnavailable("synthetic outage")):
+            self.assertTrue(worker.run_once())
+        self.assertEqual(self.store.job(job)["status"], "save_failed")
+        queued = owner.post("/api/jobs", json={**original, "idempotency_key": str(uuid4())}).json()["job"]["id"]
+        self.assertEqual(owner.post(url + "/cancel", json={"expected_version": 1}).status_code, 200)
+        self.assertEqual(self.store.job(queued)["status"], "cancelled")
+        self.assertEqual(owner.get("/api/projects").json()["projects"], [])
+        self.assertEqual(owner.get(url).json()["project"]["status"], "cancelled")
+        self.assertEqual(owner.post(url + "/authorizations", json=self.grant_input()).status_code, 409)
+        self.assertEqual(owner.post("/api/assets?project_id=" + project, content=image_bytes(),
+                                    headers={"Content-Type": "image/png"}).status_code, 409)
+        self.assertEqual(owner.post("/api/jobs", json={**original, "idempotency_key": str(uuid4())}).status_code, 409)
+        self.assertFalse(owner.post("/api/jobs", json=original).json()["created"])
+        self.assertEqual(owner.post(f"/api/jobs/{job}/recover").status_code, 200)
+        self.assertTrue(worker.run_once())
+        self.assertFalse(worker.run_once())
+        self.assertEqual(self.store.job(job)["status"], "succeeded")
+        self.assertEqual(len(provider.log.read_text().splitlines()), 1)
+        self.assertEqual(owner.get(url + "/authorizations").json()["authorizations"][0]["used_calls"], 1)
+
+    def test_project_cancel_after_reservation_releases_quota_before_provider(self):
+        worker, provider = self.generation()
+        owner = self.new_owner_client()
+        project = self.project()
+        grant = self.grant(project)
+        response = owner.post("/api/jobs", json=self.job_input(project, grant, idempotency_key=str(uuid4())))
+        job = response.json()["job"]["id"]
+        begin = self.store.begin_job_dispatch
+
+        def cancel(*args):
+            dispatch = begin(*args)
+            self.assertEqual(owner.post(f"/api/projects/{project}/cancel", json={"expected_version": 1}).status_code, 200)
+            return dispatch
+
+        with patch.object(self.store, "begin_job_dispatch", side_effect=cancel):
+            self.assertTrue(worker.run_once())
+        self.assertFalse(provider.log.exists())
+        self.assertFalse(self.store.job(job)["authorization_consumed"])
+        self.assertEqual(owner.get(f"/api/projects/{project}/authorizations").json()["authorizations"][0]["used_calls"], 0)
+
+    def test_cancellation_orders_against_provider_evidence_commit(self):
+        worker, provider = self.generation()
+        owner = self.new_owner_client()
+        database = self.store.database
+        handoff = self.store.dispatch_handoff
+        for cancel_first in (True, False):
+            project = self.project()
+            grant = self.grant(project)
+            job = owner.post("/api/jobs", json=self.job_input(
+                project, grant, idempotency_key=str(uuid4()))).json()["job"]["id"]
+            cancellations = []
+
+            def cancel():
+                cancellations.append(owner.post(f"/api/projects/{project}/cancel",
+                                                 json={"expected_version": 1}).status_code)
+
+            @contextmanager
+            def evidence_connection():
+                # The Worker holds the dispatch fence. A separate API transaction
+                # commits immediately before or after the handoff evidence.
+                with database() as connection:
+                    if cancel_first:
+                        cancel()
+                    yield connection
+                if not cancel_first:
+                    cancel()
+
+            @contextmanager
+            def intercept(*args, **kwargs):
+                with handoff(*args, **kwargs) as enter:
+                    def submit():
+                        with patch.object(self.store, "database", evidence_connection):
+                            enter()
+                    yield submit
+
+            with patch.object(self.store, "dispatch_handoff", intercept):
+                self.assertTrue(worker.run_once())
+            self.assertEqual(cancellations, [200])
+            with database() as connection, connection.cursor() as cursor:
+                cursor.execute("""SELECT handed_off_at IS NOT NULL,denial_code IS NOT NULL
+                    FROM generation_provider_attempts WHERE job_id=%s""", (job,))
+                self.assertEqual(cursor.fetchone(), (not cancel_first, cancel_first))
+            self.assertEqual(self.store.job(job)["status"], "failed" if cancel_first else "succeeded")
+            self.assertEqual(self.store.job(job)["authorization_consumed"], not cancel_first)
+            self.assertEqual(len(provider.log.read_text().splitlines()) if provider.log.exists() else 0,
+                             0 if cancel_first else 1)
 
     def test_job_authorization_denials_are_audited_in_request_scope(self):
         _, provider = self.generation()

@@ -39,7 +39,8 @@ GRANT UPDATE (last_seen_at, verified_at, revoked_at) ON public.sessions TO jd_vi
 GRANT UPDATE (used_at, revoked_at)
     ON public.invitations, public.password_reset_tokens TO jd_visual_runtime;
 GRANT UPDATE (status, resolved_at) ON public.owner_transfer_requests TO jd_visual_runtime;
-GRANT SELECT, UPDATE (user_id) ON public.account_assignments TO jd_visual_runtime;
+GRANT SELECT, INSERT, UPDATE (user_id, completed_at) ON public.account_assignments TO jd_visual_runtime;
+GRANT SELECT, INSERT ON public.project_stage_events TO jd_visual_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.login_attempts TO jd_visual_runtime;
 
 -- The maintenance command reads the owner row, revokes credentials and appends

@@ -91,6 +91,20 @@
 }
 ```
 
+### 项目与我的任务（T-01 已接入）
+
+登录后进入 `/app#/tasks`，负责人可切换 `#/store`。新建使用 `POST /api/projects`，例如 `{"name":"抽纸盒","category":"家居收纳","specification":"大号","idempotency_key":"6bb2e75d-1bbb-4600-ba78-a8444a15ca81"}`。名称去首尾空格后为 1 至 200 字，类目和规格可留空。创建者加入项目并收到完善资料任务，店铺负责人保留终审权。相同请求重试会重新核权，返回同一项目和 `created:false`。异参同键返回 409。旧调用方可只传名称，无法享受请求去重。
+
+| 方法及路径 | 行为与边界 |
+|---|---|
+| `GET /api/me/tasks?view=all` | 先限定店铺和可访问项目，再取本人创建、成员或本人有未决指派的项目。负责人无关的项目仅在全店入口可见。 |
+| `GET /api/projects?view=all` | 负责人全店，运营限有效项目成员。无任何查询参数时兼容工作台，返回全部可见未归档项目。 |
+| `GET /api/projects/{id}` | 返回 `project`，含成员、待办、阻塞、动作及按版本逆序的 `timeline`。独立操作记录仍从 `GET /api/projects/{id}/timeline` 查询。 |
+| `PATCH /api/projects/{id}` | 可访问的运营和负责人传 `expected_version` 和至少一个名称、类目或规格字段。成员加入正文或移除查询参数也可带版本，旧调用方可省略成员操作版本。版本冲突返回 409、`current`、`current_version`、`differences` 及请求号，用户比较后决定采用服务器内容或保留本人修改再保存。 |
+| `POST /api/projects/{id}/cancel` | 负责人传 `expected_version`，取消后保留历史与已派发用量。禁止新增工作、上传、授权和审批。仍可移出成员、核对原任务、轮询或恢复保存已有响应。 |
+
+两个列表共用 `q`（名称、类目、规格子串）、`stage`、`member_id`、`view`、`page`（从 1 起）、`page_size`（默认 20，最大 100）。响应含 `projects`、`counts`、`total`、页码与页大小。计数与分页在同一权限和筛选快照计算。已取消、已交接和旧归档归 `history`，活跃且本人有未决事项归 `todo`，剩余归 `in_progress`。全部视图 `all` 优先待办，再按更新时间和 UUID 降序。每项含 `stage`、`pending_count`、`todo_count`、`assignee`、`next_action`、`updated_at`。账号停用或移出项目后即使是创建者也不会获得项目访问权。
+
 <a id="contract-4"></a>
 
 ## 20.4 阶段推进接口
@@ -107,6 +121,8 @@
 ```
 
 进入事实成功时，响应包含 project_version、stage、evidence_snapshot_id、blockers、allowed_actions 和 timeline_event_id。进入创意需带事实确认结果，进入交付需带最终确认结果，服务端核对这些对象是否属于当前项目与生效版本。
+
+**当前联调边界**　T-01 的 `advance` 校验对象、版本和相邻阶段。浏览七步不会调用它。新项目可空资料保存。T-06 的 `/projects/{id}/skus` 和 T-08 的检查资料或明确缺失项尚未提供，进入补拍返回 409 和 `sku_and_materials` 阻塞。T-09 需核验同项目生效检查单才能冻结证据。后续确认步骤需接入对应领域对象，仅凭前端字段、通用审批或下载记录不能放行。T-21 仅在有效正式包交接事务中登记完成与归档。当前没有阶段成功推进或完成接口可用。
 
 <a id="contract-5"></a>
 
@@ -234,7 +250,7 @@
 
 | 方法及路径 | 请求要点 | 成功结果 | 主要拒绝 |
 |---|---|---|---|
-| `POST /api/projects` | `{name}`，负责人 | `{project, allowed_actions}`，创建者自动加入项目 | 401/403 |
+| `POST /api/projects` | `{name}`，负责人或运营 | `{project, created, allowed_actions}`，创建者自动加入项目 | 401/403/409/422 |
 | `GET /api/projects` | 会话 | 负责人返回店铺项目，运营只返回 active 成员项目。可见项目的负责人及运营均获得 `job.create`、`job.cancel`、`asset.upload` 和 `authorization.read`。运营的项目管理和预算授权拒绝原因为 `owner_required`。 | 401 |
 | `POST /api/projects/{id}/members` | `{user_id}`，负责人 | `{member}`，同时写成员变更审计 | 403/404 |
 | `DELETE /api/projects/{id}/members/{user_id}` | 负责人 | `{removed:true}`，即时撤销后续对象访问 | 403/404 |

@@ -119,6 +119,29 @@ $browser = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
 
 脚本在临时数据库应用迁移，由 TestClient 检查站点入口和静态资源，再启动只监听回环地址的 HTTPS 应用。浏览器通过构建后的页面执行账号操作并核对实际 HTTP 状态、写入正文、Cookie、待办归属及会话撤销后的页面跳转。同一浏览器中的两个访客标签页分别登录，登录后从站点根入口进入生图工作台。夹具移动一条隔离会话的活动时间，核对定时身份查询在 12 小时边界前返回 200、越过边界返回 401 并显示登录页。
 
+<a id="t01-projects"></a>
+
+## T-01 项目与任务列表
+
+使用上文的隔离 PostgreSQL、S3Proxy、Node、OpenSSL、Edge 和 Python 环境。以下命令分别运行生产构建、应用与启动器回归、受限角色迁移、账号及项目与工作台浏览器验收。截图只含合成数据，保存在仓库外。
+
+```powershell
+npm.cmd --prefix frontend ci --no-audit --no-fund
+npm.cmd --prefix frontend run build
+node --check frontend/generation.js
+& $py -X utf8 -B -m unittest discover -s ops -p 'test_*.py' -v
+& $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m unittest discover -s tests -v
+& $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m unittest discover -s tests -k dispatch -k handoff -k cancel -k reservation -k recovered -v
+& $py -X utf8 -B $fixture @services --deployment-roles -- $py -X utf8 -B -m scripts.testing.deployment_roles
+& $py -X utf8 -B $fixture @services --deployment-roles --legacy -- $py -X utf8 -B -m scripts.testing.deployment_roles
+& $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m scripts.testing.account_browser_acceptance --browser $browser
+$evidence = Join-Path $env:TEMP 'jd-t01-ctx_e2961c4dc481'
+& $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m scripts.testing.account_browser_acceptance --browser $browser --projects --evidence $evidence
+& $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m scripts.testing.workbench_browser_acceptance --browser $browser
+```
+
+项目场景从站点根入口建店、邀请和登录，使用负责人、同一运营的两个隔离上下文和无关运营。丢弃创建响应后用原编号重试，验证待办去重、全店范围、搜索、成员撤销、断网编辑、409 差异及人工合并、刷新、只读历史和阶段拦截。桌面与 375 像素视口截图用于检查布局。原工作台无参数选择器只返回可见未归档项目。
+
 <a id="t03-workbench-acceptance"></a>
 
 ## T-03 工作台浏览器联调

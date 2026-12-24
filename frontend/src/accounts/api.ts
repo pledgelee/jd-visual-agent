@@ -25,6 +25,8 @@ export class AccountError extends Error {
     readonly code = "request_failed",
     readonly requestId?: string,
     readonly blockers: string[] = [],
+    readonly current?: unknown,
+    readonly differences?: Record<string, unknown>,
   ) {
     super(message);
     this.name = "AccountError";
@@ -32,6 +34,8 @@ export class AccountError extends Error {
 }
 
 type ErrorPayload = {
+  current?: unknown;
+  differences?: Record<string, unknown>;
   code?: string;
   message?: string;
   detail?: string;
@@ -49,13 +53,15 @@ function readError(payload: ErrorPayload, status: number): AccountError {
     if (typeof blocker === "string") return blocker;
     return blocker.reason ?? (blocker.kind && blocker.id ? blocker.kind + " · " + blocker.id : "存在待处理事项");
   });
-  return new AccountError(payload.message ?? payload.detail ?? `请求失败（${status}）`,
-    payload.code ?? `http_${status}`, payload.request_id, blockers);
+  const message = payload.message ?? (typeof payload.detail === "string" ? payload.detail : undefined);
+  return new AccountError(message ?? (status === 422 ? "请检查输入内容" : `请求失败（${status}）`),
+    payload.code ?? `http_${status}`, payload.request_id, blockers, payload.current, payload.differences);
 }
 
 export type IssuedToken = { member: Member; token: string };
 
 export interface Accounts {
+  projectRequest<T>(path: string, body?: object, method?: "POST" | "PATCH" | "DELETE"): Promise<T>;
   eventRequest<T>(path: string, body?: object): Promise<T>;
   bootstrap(): Promise<{ initialized: boolean }>;
   setup(input: { setup_code: string; store_name: string; username: string; display_name: string; password: string }): Promise<void>;
@@ -101,13 +107,13 @@ export function createAccounts(onSessionLost: () => void): Accounts {
     sessionGeneration += 1;
   }
 
-  async function request<T>(path: string, body?: object, access: "protected" | "public" | "identity" = "protected"): Promise<T> {
+  async function request<T>(path: string, body?: object, access: "protected" | "public" | "identity" = "protected", method = "POST"): Promise<T> {
     const generation = sessionGeneration;
     const response = await fetch(path, {
       credentials: "same-origin",
       cache: "no-store",
       ...(body === undefined ? {} : {
-        method: "POST",
+        method,
         headers: { "Content-Type": "application/json", "X-JD-Session": csrfToken },
         body: JSON.stringify(body),
       }),
@@ -147,6 +153,7 @@ export function createAccounts(onSessionLost: () => void): Accounts {
   }
 
   return {
+    projectRequest: (path, body, method) => request(path, body, "protected", method),
     eventRequest: (path, body) => request(path, body),
     bootstrap() {
       clearSession();

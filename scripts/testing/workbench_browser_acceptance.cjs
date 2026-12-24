@@ -184,6 +184,7 @@ async function scenario(browser) {
   await field(owner, "再次输入新密码").fill(ownerPassword);
   await mutation(owner, "/api/setup", () => button(owner, "创建店铺").click(), 200);
   await login(owner, "owner", ownerPassword, "owner");
+  await owner.getByRole("link", { name: "账号设置" }).click();
   await field(owner, "登录名").fill("operator");
   await field(owner, "显示名").fill("测试运营");
   const invite = await mutation(owner, "/api/members", () => button(owner, "创建邀请").click(), 200);
@@ -204,10 +205,10 @@ async function scenario(browser) {
   const { authorization: otherGrant, sent: otherApproval } = await grant(owner, other, 1, 1);
   assert.deepEqual((await readProjectOptions(owner)).sort(), ["已加入项目", "负责人专用项目", "请选择项目"].sort());
   await openWorkbench(operator);
-  await operator.getByText("当前账号尚未加入可访问项目。").waitFor();
+  await operator.getByText("请创建一个项目。").waitFor();
   assert.deepEqual(await readProjectOptions(operator), ["请选择项目"]);
   assert.equal(await operator.getByRole("link", { name: "项目时间线", exact: true }).count(), 0);
-  assert.equal(await button(operator, "创建项目").count(), 0);
+  assert(await button(operator, "创建项目").isVisible());
   await direct(owner, "POST", `/api/projects/${joined}/members`, 201, { user_id: member.id });
   await openWorkbench(operator);
   assert.deepEqual(await readProjectOptions(operator), ["请选择项目", "已加入项目"]);
