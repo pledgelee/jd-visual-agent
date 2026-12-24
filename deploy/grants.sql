@@ -46,6 +46,8 @@ GRANT SELECT, INSERT, UPDATE (code, color, specification, supplier, enabled)
     ON public.project_skus TO jd_visual_runtime;
 GRANT SELECT, INSERT ON public.product_write_receipts, public.parameter_drafts,
     public.parameter_draft_skus TO jd_visual_runtime;
+GRANT SELECT, INSERT, UPDATE (status) ON public.work_items TO jd_visual_runtime;
+GRANT SELECT, INSERT ON public.work_item_events TO jd_visual_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.login_attempts TO jd_visual_runtime;
 
 -- The maintenance command reads the owner row, revokes credentials and appends
