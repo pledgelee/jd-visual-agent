@@ -8,7 +8,71 @@ from backend.migrations import migrate, migration_files
 from test_permissions import ProjectApiFixture
 
 
+class LegacyAssignmentTests(ProjectApiFixture):
+    def setUp(self):
+        previous = [f for f in migration_files() if f[0][:4] < "0013"]
+        with patch("backend.migrations.migration_files", return_value=previous):
+            super().setUp()
+            self.source, self.uid = self.operator()
+            _, self.recipient = self.operator("recipient")
+
+    def test_legacy_project_input_remains_unlinked_and_transferable_after_upgrade(self):
+        columns = "SELECT id,user_id,kind,target_id,completed_at FROM account_assignments ORDER BY id"
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("""INSERT INTO projects(store_id,name,created_by)
+                SELECT store_id,'legacy',id FROM users WHERE role='owner' RETURNING id""")
+            pid = cursor.fetchone()[0]
+            # Free-form 0012 kinds can collide even with duplicate or unrelated targets.
+            for target, completed in [(pid, False), (pid, False), (str(uuid4()), False), (pid, True)]:
+                cursor.execute("""INSERT INTO account_assignments(store_id,user_id,kind,target_id,completed_at)
+                    SELECT store_id,id,'project_input',%s,CASE WHEN %s THEN now() END FROM users WHERE id=%s""",
+                    (target, completed, self.uid))
+            cursor.execute(columns)
+            original = cursor.fetchall()
+            self.assertIn("0013_project_workspace.sql", migrate(cursor))
+            self.assertEqual(migrate(cursor), [])
+            cursor.execute(columns)
+            self.assertEqual(cursor.fetchall(), original)
+            cursor.execute("SELECT count(project_id) FROM account_assignments")
+            self.assertEqual(cursor.fetchone()[0], 0)
+
+        path = "/api/members/" + self.uid
+        member = next(m for m in self.owner.get("/api/members").json()["members"] if m["id"] == self.uid)
+        version = {"expected_version": member["version"]}
+        blocked = self.owner.post(path + "/disable", json=version)
+        self.assertEqual(blocked.status_code, 409)
+        self.assertCountEqual([a["id"] for a in blocked.json()["blockers"]], [r[0] for r in original if not r[4]])
+        moved = self.owner.post(path + "/reassign", json={**version, "target_id": self.recipient})
+        self.assertEqual(moved.status_code, 200)
+        disabled = self.owner.post(path + "/disable", json={"expected_version": moved.json()["member"]["version"]})
+        self.assertEqual(disabled.status_code, 200)
+        self.assertEqual(self.source.get("/api/auth/session").status_code, 401)
+        self.assertEqual(self.owner.get("/api/projects/" + pid).json()["project"]["assignments"], [])
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute(columns)
+            self.assertEqual(cursor.fetchall(), [
+                (aid, uid if done else self.recipient, kind, target, done)
+                for aid, uid, kind, target, done in original
+            ])
+            cursor.execute("UPDATE account_assignments SET completed_at=now() WHERE completed_at IS NULL")
+            self.assertEqual(cursor.rowcount, 3)
+            with self.assertRaises(psycopg2.errors.CheckViolation):
+                cursor.execute("UPDATE account_assignments SET target_id=gen_random_uuid() WHERE id=%s",
+                               (original[0][0],))
+            connection.rollback()
+
+
 class ProjectTests(ProjectApiFixture):
+    def test_new_project_input_requires_matching_project_and_unique_assignment(self):
+        pid = self.project()
+        for linked, target, error in [(None, pid, psycopg2.errors.CheckViolation),
+                                      (pid, str(uuid4()), psycopg2.errors.CheckViolation),
+                                      (pid, pid, psycopg2.errors.UniqueViolation)]:
+            with self.subTest(linked=linked, target=target), self.assertRaises(error):
+                with self.store.database() as connection, connection.cursor() as cursor:
+                    cursor.execute("""INSERT INTO account_assignments(store_id,user_id,kind,target_id,project_id)
+                        SELECT store_id,id,'project_input',%s,%s FROM users WHERE role='owner'""", (target, linked))
+
     def test_existing_projects_and_member_ids_survive_0013(self):
         schema = "upgrade_" + uuid4().hex
         files = migration_files()

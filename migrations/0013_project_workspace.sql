@@ -21,9 +21,21 @@ ALTER TABLE projects ALTER COLUMN owner_id SET NOT NULL,
 CREATE INDEX projects_recent ON projects(store_id, updated_at DESC, id DESC);
 
 ALTER TABLE account_assignments ADD COLUMN project_id uuid,
-    ADD FOREIGN KEY(store_id,project_id) REFERENCES projects(store_id,id),
-    ADD CHECK (kind <> 'project_input' OR (project_id IS NOT NULL AND project_id=target_id));
-CREATE UNIQUE INDEX project_initial_assignment ON account_assignments(project_id) WHERE kind='project_input';
+    ADD FOREIGN KEY(store_id,project_id) REFERENCES projects(store_id,id);
+-- Before 0013 kind was free text. A matching target alone does not prove a project link.
+-- Validate new or retargeted assignments, leaving legacy reassignment and completion possible.
+CREATE FUNCTION require_project_input_target() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.kind='project_input' AND NEW.project_id IS DISTINCT FROM NEW.target_id THEN
+        RAISE EXCEPTION 'project_input requires its project as target' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER project_input_target BEFORE INSERT OR UPDATE OF kind,project_id,target_id ON account_assignments
+    FOR EACH ROW EXECUTE FUNCTION require_project_input_target();
+CREATE UNIQUE INDEX project_initial_assignment ON account_assignments(project_id)
+    WHERE kind='project_input' AND project_id IS NOT NULL;
 CREATE INDEX project_pending ON account_assignments(store_id,project_id,user_id)
     WHERE completed_at IS NULL AND project_id IS NOT NULL;
 

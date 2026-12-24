@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CircleAlert, Save, UserMinus, UserPlus } from "lucide-react";
 import { accountError, type AccountError, type Accounts, type Member } from "../accounts/api";
 import { displayDate, ErrorMessage } from "../accounts/components";
 import { stages, type Project } from "./ProjectWorkspace";
+import { ProjectJobHistory } from "./ProjectJobHistory";
 
 type Detail = Project & {
   members: Pick<Member,"display_name"|"id"|"role">[];
@@ -24,7 +25,8 @@ export function ProjectEditor({ api, id, members, suffix }: {
 }) {
   const [project, setProject] = useState<Detail>();
   const [draft, setDraft] = useState(blank);
-  const [key, setKey] = useState(() => crypto.randomUUID());
+  // The editor remounts for each new project. Preserve unresolved attempts across edits within this form.
+  const creationKeys = useRef(new Map<string, string>());
   const [step, setStep] = useState("input");
   const [error, setError] = useState<AccountError|null>(null);
   const [notice, setNotice] = useState("");
@@ -52,6 +54,12 @@ export function ProjectEditor({ api, id, members, suffix }: {
     return () => { active = false; };
   }, [api, creating, url, retry]);
 
+  const showFailure = useCallback((failure: unknown) => {
+    const err = accountError(failure);
+    setError(err);
+    if (err.code === "http_403" || err.code === "project_access_denied") setProject(undefined);
+  }, []);
+
   async function run(operation: () => Promise<void>) {
     if (busy) return;
     setBusy(true);
@@ -60,9 +68,7 @@ export function ProjectEditor({ api, id, members, suffix }: {
     try {
       await operation();
     } catch (failure) {
-      const err = accountError(failure);
-      setError(err);
-      if (err.code === "http_403" || err.code === "project_access_denied") setProject(undefined);
+      showFailure(failure);
     } finally {
       setBusy(false);
     }
@@ -70,7 +76,11 @@ export function ProjectEditor({ api, id, members, suffix }: {
 
   async function save() {
     if (creating) {
-      const { project: saved } = await api.projectRequest<{project:Detail}>("/api/projects", { ...draft, idempotency_key:key });
+      const input = { name:draft.name.trim(), category:draft.category.trim(), specification:draft.specification.trim() };
+      const signature = JSON.stringify(input);
+      const key = creationKeys.current.get(signature) ?? crypto.randomUUID();
+      creationKeys.current.set(signature, key);
+      const { project: saved } = await api.projectRequest<{project:Detail}>("/api/projects", { ...input, idempotency_key:key });
       location.hash = "#/projects/" + saved.id + suffix;
     } else {
       const { project: saved } = await api.projectRequest<{project:Detail}>(url, { ...draft, expected_version:project!.version }, "PATCH");
@@ -133,7 +143,6 @@ export function ProjectEditor({ api, id, members, suffix }: {
             onChange={event => {
               setDraft({ ...draft, [k]:event.target.value });
               setNotice("");
-              if (creating) setKey(crypto.randomUUID());
             }} />
         </label>)}
         {editing && <button className="primary" disabled={!draft.name.trim() || (!creating && !dirty)}>
@@ -141,6 +150,7 @@ export function ProjectEditor({ api, id, members, suffix }: {
       </fieldset>
     </form>}
     {project && <>
+      {project.archived_at && <ProjectJobHistory api={api} projectId={project.id} onDenied={showFailure} />}
       <div className="account-columns project-secondary">
         <div>
           <h3>未决任务 · {project.pending_count}</h3>
