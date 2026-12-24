@@ -15,7 +15,7 @@ from uuid import UUID
 import httpx
 
 from backend.migrations import migrate
-from backend.providers.base import ModelInfo, is_simulated_provider
+from backend.providers.base import ModelInfo
 from backend.store import Store
 from scripts.testing.local_services import LOOPBACK, await_ready, local_port, loopback_certificate, s3_client, service
 from scripts.testing.t31_provider import RecordingProvider, image_bytes
@@ -29,7 +29,10 @@ REPO = Path(__file__).resolve().parents[2]
 class BrowserProvider(RecordingProvider):
     def list_models(self):
         return [ModelInfo(self.config.id, self.config.default_model, "image", ["generate", "edit"],
-                          ["1024x1024", "1536x1024"], ["low", "medium"])]
+                          ["1024x1024", "1536x1024"], ["low", "medium"], max_count=2,
+                          verified_combinations=[dict(operation="generate", size="1024x1024", quality="low", count=1)]),
+                ModelInfo(self.config.id, "same-id", "image", ["generate"], ["1024x1024"],
+                          ["low"] if self.simulation_only else ["medium"], max_count=1)]
 
     def submit(self, request, reference=None):
         if request.operation == "edit":
@@ -50,7 +53,7 @@ def configure(root, origin):
     config.write_text(''.join(
         f'[[providers]]\nid = "{name}"\nname = "{label}"\nbase_url = "https://127.0.0.1:1"\n'
         f'adapter = "{name}"\napi_key_env = "JD_ISOLATED_QA_KEY"\n'
-        f'discover = false\ndefault_model = "{name}-model"\n'
+        f'discover = false\nterms_status = "verified"\ndefault_model = "{name}-model"\n'
         for name, label in (("qa-authorized", "授权合成供应商"), ("qa-simulated", "免授权合成供应商"))
     ), encoding="utf-8")
     return dict(os.environ, JD_PROVIDER_CONFIG=str(config), JD_RUNTIME_MODE="server",
@@ -59,7 +62,7 @@ def configure(root, origin):
 
 
 def start_child(role, port, cert, key):
-    from backend.providers.registry import ADAPTERS, ProviderRegistry
+    from backend.providers.registry import ADAPTERS
 
     ADAPTERS.update({"qa-authorized": AuthorizationRequiredProvider, "qa-simulated": BrowserProvider})
     if role == "worker":
@@ -68,18 +71,8 @@ def start_child(role, port, cert, key):
         main()
         return
 
-    class BrowserRegistry(ProviderRegistry):
-        def catalog(self, refresh=False):
-            result = super().catalog(refresh)
-            for provider in result["providers"]:
-                provider["simulation_only"] = is_simulated_provider(self.providers[provider["id"]])
-            return result
-
-    # Advertise the explicit fixture-only bypass through the real model route.
-    import backend.providers.registry
     import uvicorn
 
-    backend.providers.registry.ProviderRegistry = BrowserRegistry
     uvicorn.run("backend.app:app", host=LOOPBACK, port=port, access_log=False,
                 ssl_certfile=cert, ssl_keyfile=key)
 

@@ -12,7 +12,9 @@
 |---|---|
 | `GET /api/health`、`GET /api/session` | 探测生成服务及取得本机工作台令牌。离线原型可访问健康探测。 |
 | `GET /api/system/health` | 受运维探测令牌保护。返回数据库、迁移、Worker、队列和对象存储就绪状态。`worker_heartbeats` 给出新鲜和过期实例数。 |
-| `GET /api/models` | 获取服务商及模型能力目录，可传 `refresh=true` 刷新。 |
+| `GET /api/models` | 读取能力目录，兼容负责人或本机模式传 `refresh=true` 刷新全部服务。 |
+| `POST /api/providers/{id}/refresh-models` | 负责人或本机工作台仅刷新指定服务，返回该服务及其模型。 |
+| `POST /api/providers/{id}/activate` | 正式站点负责人复验后启用服务器已加载的新版 TOML 配置。 |
 | `GET /api/jobs`、`GET /api/jobs/{job_id}` | 查询最近任务或单个任务及关联产物。 |
 | `POST /api/jobs` | 提交生成或编辑。同幂等键同参数返回已有任务，异参返回 409。编辑需先上传或选择参考图。 |
 | `POST /api/jobs/{job_id}/cancel` | 取消尚未领取的任务。 |
@@ -276,6 +278,14 @@
 | <a id="api-30"></a>T-30 | `POST /providers/{id}/terms`、`POST /providers/{id}/prices` | 版本、有效期、核验人、变更影响 |
 | <a id="api-31"></a>T-31 | `GET /health`、`GET /system/health` | 最小身份探测，登录后按权限查看依赖、队列和心跳 |
 | <a id="api-32"></a>T-32 | `POST /deletion-requests`、`POST /exports`、`GET /exports/{id}/download` | 影响范围、删除决定、受保护的内部导出任务与下载审计 |
+
+### T-22 模型目录与配置
+
+- 正式站点登录后读取目录。写入继承同源与 `X-JD-Session` 检查。运营可查看目录，不能强制刷新或启用新版。负责人启用前需在最近 15 分钟内验证过密码。未登录、无权限、服务不存在分别返回 401、403、404。
+- 目录返回 `providers`、`models`、`allowed_actions` 和 `denial_reasons`。服务摘要包括 `id`、`name`、`version`、`default_model`、`discover`、`simulation_only`、`credential_configured`、`error` 和 UTC `last_success_at`。配置待启用时只返回标识、名称、`pending=true` 和提示。目录读取失败返回 200 和该服务的安全错误，移除失效模型，保留最近成功时间。刷新权限为 `provider.refresh`。
+- 模型由 `provider_id` 与完整 `id` 定位。`declared_capabilities` 是上游声明，`manual` 标识手工授权。`modality`、`operations`、`sizes`、`qualities`、`max_count`、`async_supported` 及视频的 `durations`、`frame_rates` 描述能力。`combinations` 列出实际可选的操作、尺寸、质量、单次上限和是否需要参考图。`verified_combinations` 标明实测值，含精确张数。`terms_status`、`pricing_status` 分别显示条款和价目状态。
+- 负责人创建授权时，非法组合返回 422。视频授权在 `scope` 指定整数 `duration`（秒）与 `frame_rate`，任务提交时放在请求顶层。新任务独立检查目录、授权与条款，模型或参数非法返回 400，授权无效、越界或条款未核验及过期返回 403，配置待启用返回 409。任务公开参数仅含请求字段和 `provider_version`。已受理的同号请求按原身份和参数重放，同号异参返回 409。
+- 启用配置接口不接收地址、密钥或模型参数，返回 `provider_id` 和 `version`。重复启用同一配置沿用原版本。T-30 在设置页接入版本启用和条款价目录入。T-27 按任务配置版本、服务商、模型、操作与授权编号关联计价记录和真实结算，未知单价继续按次数和张数授权。
 
 ### T-03 已实现权限契约
 

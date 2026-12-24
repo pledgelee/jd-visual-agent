@@ -67,7 +67,22 @@ def login(client, password, expected=200):
 
 def check_accounts(recovery_env):
     setup_code = uuid4().hex + uuid4().hex
+    provider_config = Path(os.environ["JD_QA_ROOT"]) / "deployment.toml"
+    provider_config.write_text("""
+[[providers]]
+id = "fixture-provider"
+name = "Fixture"
+base_url = "https://127.0.0.1:1"
+adapter = "openai_images"
+api_key_env = "FIXTURE_ONLY"
+discover = false
+terms_status = "verified"
+models = ["fixture-model"]
+[providers.model_options."fixture-model"]
+manual_authorized = true
+""", encoding="utf-8")
     config = {"JD_RUNTIME_MODE": "server", "JD_PUBLIC_ORIGIN": ORIGIN,
+              "JD_PROVIDER_CONFIG": str(provider_config), "FIXTURE_ONLY": uuid4().hex,
               "JD_SETUP_CODE": setup_code, "JD_HEALTH_TOKEN": uuid4().hex}
     with (
         patch.dict(os.environ, config),
@@ -131,7 +146,10 @@ def check_accounts(recovery_env):
             "max_images": 2, "expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
         }), 201)["authorization"]
         store = Store()
+        version = store.execution_authorization(authorization["id"])[0]["provider_version_id"]
+        assert version and checked_json(owner.get("/api/models"))["providers"][0]["version"] == 1
         job, created = store.create_job({
+            "provider_version_id": version,
             "project_id": project["id"], "project_id_uuid": project["id"],
             "authorization_id": str(authorization["id"]), "provider_id": "fixture-provider",
             "model": "fixture-model", "modality": "image", "operation": "generate",
@@ -301,6 +319,8 @@ def main():
     deny("DELETE FROM parameter_draft_skus WHERE false")
     deny("UPDATE product_write_receipts SET result='{}' WHERE false")
     deny("SELECT * FROM audit_events")
+    deny("UPDATE provider_config_versions SET version=version")
+    deny("DELETE FROM provider_config_versions")
     deny("SELECT setval('event_ids', 1)")
     with patch.dict(os.environ, recovery_env, clear=True):
         verify_role(RECOVERY_ROLE, can_create=False)

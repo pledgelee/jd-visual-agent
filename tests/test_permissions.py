@@ -30,7 +30,7 @@ from scripts.testing.t31_provider import RecordingProvider, image_bytes
 SITE = "https://permissions.example.test"
 OWNER_PASSWORD = "owner-password"
 PROVIDER = ProviderConfig("permissions-fixture", "Fixture", "https://permissions.invalid",
-                          "permissions_fixture", "UNUSED_FIXTURE_KEY")
+                          "permissions_fixture", "UNUSED_FIXTURE_KEY", terms_status="verified")
 
 
 class PermissionProvider(RecordingProvider):
@@ -100,6 +100,11 @@ class ProjectApiFixture(unittest.TestCase):
 
 
 class PermissionApiTests(ProjectApiFixture):
+    def setUp(self):
+        self.enterContext(patch.dict("backend.providers.registry.ADAPTERS", {PROVIDER.adapter: PermissionProvider}))
+        self.enterContext(patch("backend.app.load_providers", return_value=[PROVIDER]))
+        super().setUp()
+
     def generation(self):
         directory = tempfile.TemporaryDirectory(dir=os.environ["JD_QA_ROOT"])
         self.addCleanup(directory.cleanup)
@@ -137,7 +142,10 @@ class PermissionApiTests(ProjectApiFixture):
                 "prompt": "synthetic", "size": "1024x1024", "quality": "low", "count": 1, **overrides}
 
     def queue(self, payload, project):
+        version = self.store.execution_authorization(payload["authorization_id"])[0]["provider_version_id"]
         return self.store.create_job({
+            "provider_version_id": version, "provider_version": 1,
+            "model_snapshot": vars(PermissionProvider(PROVIDER).list_models()[0]),
             **payload, "project_id_uuid": project, "provider_base_url": PROVIDER.base_url, "adapter": PROVIDER.adapter,
         }, str(uuid4()), "fixture")[0]
 

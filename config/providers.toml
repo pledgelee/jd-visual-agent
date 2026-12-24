@@ -15,3 +15,13 @@ operations = ["generate", "edit"]
 # /v1/models 的 supported_endpoint_types 用于识别生图能力。
 # 新服务商不返回能力标记时，在 models 中显式列出已确认的模型。
 models = []
+terms_status = "unverified"
+pricing_status = "unknown"
+max_count = 4
+
+# 仅记录模型接入说明第 4 节已实测的单张组合。目录中消失时不会按手工模型补回。
+[providers.model_options."gpt-image-2.6-flare-special"]
+verified_combinations = [
+    { operation = "generate", size = "1024x1024", quality = "low", count = 1 },
+    { operation = "edit", size = "1024x1024", quality = "low", count = 1 },
+]

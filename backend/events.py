@@ -11,6 +11,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 
 class AuditAction(StrEnum):
+    PROVIDER_CONFIG_ACTIVATED = "provider_config_activated"
     ACCOUNT_INITIALIZED = "account_initialized"
     INVITATION_CREATED = "invitation_created"
     ACCOUNT_ACTIVATED = "account_activated"
@@ -60,6 +61,7 @@ class AuditOutcome(StrEnum):
 
 
 class ObjectType(StrEnum):
+    PROVIDER_CONFIG = "provider_config"
     STORE = "store"
     USER = "user"
     INVITATION = "invitation"

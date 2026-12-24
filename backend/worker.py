@@ -14,8 +14,9 @@ import httpx
 from backend.events import ErrorCode, JobPhase
 from backend.media import MEDIA_EXTENSIONS, inspect_output, output_bytes
 from backend.migrations import SchemaMismatch
-from backend.providers.base import GenerationRequest, ProviderError, ProviderResult, is_simulated_provider
+from backend.providers.base import GenerationRequest, ModelInfo, ProviderError, ProviderResult, is_simulated_provider
 from backend.providers.registry import ProviderRegistry
+from backend.providers.versions import original_config
 from backend.permissions import ServiceIdentity, reference_in_project
 from backend.settings import DATA_DIR, generation_storage, load_providers, runtime_data_dir, server_mode
 from backend.store import AuthorizationDenied, LeaseLost, StorageUnavailable, Store
@@ -105,10 +106,17 @@ class Worker:
             elif job.get("recover_only"):
                 raise ProviderError("已有响应无法读取，请核对原任务", uncertain=True)
             else:
-                config = self.registry.configs[payload["provider_id"]]
-                if config.base_url != payload["provider_base_url"] or config.adapter != payload["adapter"]:
-                    raise ProviderError("服务商配置已变更，请核对原任务的接口与模型")
-                provider = self.registry.providers[payload["provider_id"]]
+                if job.get("provider_version_id"):
+                    with self.store.database() as connection:
+                        config = original_config(connection, job)
+                    provider = self.registry.for_version(config)
+                else:
+                    # Pre-0016 tasks do not carry a reliable credential reference.
+                    config = self.registry.configs.get(payload["provider_id"])
+                    provider = self.registry.providers.get(payload["provider_id"])
+                if not config or config.base_url != payload["provider_base_url"] or config.adapter != payload["adapter"]:
+                    raise ProviderError("服务商配置已变更，请核对原任务的接口与模型",
+                                        uncertain=bool(job.get("remote_pollable")))
                 if job.get("remote_pollable"):
                     if job.get("dispatch_id") and job["dispatch_receipt_status"] is None:
                         self.store.record_submission_receipt(job_id, job["dispatch_id"], "pending", remote_id, job["usage"])
@@ -136,6 +144,13 @@ class Worker:
                         raise ProviderError("当前付费调用缺少有效的项目授权")
                     if requires_authorization and not job.get("authorization_id"):
                         raise AuthorizationDenied("authorization_missing")
+                    if requires_authorization and not job.get("provider_version_id"):
+                        raise AuthorizationDenied("authorization_invalid")
+                    if job.get("provider_version_id"):
+                        snapshot = payload.get("model_snapshot")
+                        if (not snapshot or not ModelInfo(**snapshot).accepts(payload)
+                                or (requires_authorization and config.effective_terms() != "verified")):
+                            raise AuthorizationDenied("authorization_scope_mismatch")
                     asset = None
                     if payload.get("reference_asset_id"):
                         asset = self.store.asset(payload["reference_asset_id"])
@@ -143,7 +158,8 @@ class Worker:
                             raise AuthorizationDenied("authorization_scope_mismatch")
                         if not asset:
                             raise ProviderError("参考图不存在")
-                    request = GenerationRequest(**{key: payload[key] for key in GenerationRequest.__dataclass_fields__})
+                    request = GenerationRequest(**{key: payload[key] for key in GenerationRequest.__dataclass_fields__
+                                                   if key in payload})
                     self.store.prepare_job_submission(job_id, self.id)
                     if requires_authorization:
                         allowed, reason = self.store.consume_execution_authorization(job_id, self.id, prepared_job=job)
