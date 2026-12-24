@@ -28,7 +28,9 @@ class LeaseLost(RuntimeError):
 
 
 class AuthorizationDenied(RuntimeError):
-    pass
+    def __init__(self, reason: str, *, error_code: ErrorCode = ErrorCode.AUTHORIZATION_INVALID):
+        super().__init__(reason)
+        self.error_code = error_code
 
 
 class Store:
@@ -464,61 +466,116 @@ class Store:
         except (psycopg2.Error, ValueError):
             return
 
+    @staticmethod
+    def _record_dispatch_denial(cursor, job_id, worker_id, reservation, error_code):
+        authorization_id, count = reservation or (None, None)
+        cursor.execute("""
+            UPDATE generation_provider_attempts AS attempt
+            SET denial_code=%s, denied_authorization_id=%s, denied_image_count=%s
+            FROM generation_jobs AS job
+            WHERE job.id=%s AND job.claimed_by=%s AND job.status='running'
+              AND job.lease_until > clock_timestamp()
+              AND job.remote_id IS NULL AND job.dispatch_receipt_status IS NULL
+              AND attempt.id=job.dispatch_id AND attempt.job_id=job.id AND attempt.kind='submit'
+              AND attempt.attempt_no IS NOT NULL AND attempt.handed_off_at IS NULL
+              AND attempt.receipt_status IS NULL AND attempt.denial_code IS NULL
+              AND job.authorization_consumed = (%s IS NOT NULL)
+        """, (error_code, authorization_id, count, job_id, worker_id, authorization_id))
+
     def deny_job_submission(self, job_id: str, worker_id: str, *, reservation: tuple[str, int] | None,
-                            error: str = "当前调用授权已失效或超出批准范围",
                             error_code: ErrorCode = ErrorCode.AUTHORIZATION_INVALID):
-        """Fail a submission rejected before calling the adapter and release its reservation."""
-        release_quota = reservation is not None
+        """Persist a confirmed denial before settling its quota and events."""
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute("SELECT pg_advisory_xact_lock(18001832, hashtext(%s))", (job_id,))
             cursor.execute("""
-                UPDATE generation_jobs
-                SET status='failed', error=%s, updated_at=now(),
-                    claimed_by=NULL, lease_until=NULL,
-                    authorization_consumed=authorization_consumed AND NOT %s
+                SELECT dispatch_id FROM generation_jobs
                 WHERE id=%s AND claimed_by=%s AND status='running' AND lease_until > clock_timestamp()
-                  AND remote_id IS NULL AND dispatch_receipt_status IS NULL
-                  AND (NOT %s OR authorization_consumed)
-                RETURNING id, event_request_id, status
-            """, (error, release_quota, job_id, worker_id, release_quota))
+                  AND remote_id IS NULL AND dispatch_receipt_status IS NULL FOR UPDATE
+            """, (job_id, worker_id))
             row = cursor.fetchone()
             if row is None:
                 return
-            if reservation:
-                authorization_id, count = reservation
-                cursor.execute("""
-                    UPDATE execution_authorizations SET used_calls=used_calls-1, used_images=used_images-%s
-                    WHERE id=%s
-                """, (count, authorization_id))
-                self._append_quota_audit(connection, row, AuditAction.QUOTA_RELEASED, authorization_id, count)
-            self._append_generation_event(connection, row, JobPhase.STATUS_CHANGED, error_code=error_code)
-            context = self._generation_event_context(connection, row)
-            if context.store_id and error_code == ErrorCode.AUTHORIZATION_INVALID:
-                append_audit_event(
-                    connection, context,
-                    AuditAction.AUTHORIZATION_DENIED, object_type=ObjectType.JOB,
-                    object_id=uuid.UUID(job_id), outcome=AuditOutcome.DENIED,
-                    error_code=ErrorCode.AUTHORIZATION_INVALID,
-                )
+            if row["dispatch_id"] is None:
+                self._finish_submission_denial(connection, cursor, job_id, error_code, reservation)
+                return
+            self._record_dispatch_denial(cursor, job_id, worker_id, reservation, error_code)
+
+        with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute("SELECT pg_advisory_xact_lock(18001832, hashtext(%s))", (job_id,))
+            cursor.execute("""
+                SELECT id FROM generation_jobs
+                WHERE id=%s AND claimed_by=%s AND status='running' AND lease_until > clock_timestamp()
+                  AND remote_id IS NULL AND dispatch_receipt_status IS NULL FOR UPDATE
+            """, (job_id, worker_id))
+            if cursor.fetchone():
+                self._settle_dispatch_denials(connection, cursor, [job_id])
+
+    def _settle_dispatch_denials(self, connection, cursor, job_ids):
+        cursor.execute("""
+            SELECT job.id, attempt.denial_code, attempt.denied_authorization_id, attempt.denied_image_count
+            FROM generation_jobs AS job
+            JOIN generation_provider_attempts AS attempt ON attempt.id=job.dispatch_id AND attempt.job_id=job.id
+            WHERE job.id=ANY(%s) AND job.remote_id IS NULL AND job.dispatch_receipt_status IS NULL
+              AND attempt.denial_code IS NOT NULL
+            ORDER BY attempt.denied_authorization_id, job.id
+        """, (job_ids,))
+        for row in cursor.fetchall():
+            reservation = (row["denied_authorization_id"], row["denied_image_count"])
+            self._finish_submission_denial(connection, cursor, row["id"], ErrorCode(row["denial_code"]), reservation)
+
+    def _finish_submission_denial(self, connection, cursor, job_id, error_code, reservation):
+        authorization_id, count = reservation or (None, None)
+        error = "提交前无法读取参考素材" if error_code == ErrorCode.STORAGE_UNAVAILABLE else "当前调用授权已失效或超出批准范围"
+        cursor.execute("""
+            UPDATE generation_jobs
+            SET status='failed', error=%s, updated_at=now(), claimed_by=NULL, lease_until=NULL,
+                authorization_consumed=authorization_consumed AND NOT %s
+            WHERE id=%s AND status='running' AND (NOT %s OR authorization_consumed)
+            RETURNING id, event_request_id, status
+        """, (error, authorization_id is not None, job_id, authorization_id is not None))
+        row = cursor.fetchone()
+        if row is None:
+            return
+        if authorization_id is not None:
+            cursor.execute("""
+                UPDATE execution_authorizations SET used_calls=used_calls-1, used_images=used_images-%s
+                WHERE id=%s
+            """, (count, authorization_id))
+            self._append_quota_audit(connection, row, AuditAction.QUOTA_RELEASED, authorization_id, count)
+        self._append_generation_event(connection, row, JobPhase.STATUS_CHANGED, error_code=error_code)
+        context = self._generation_event_context(connection, row)
+        if context.store_id and error_code == ErrorCode.AUTHORIZATION_INVALID:
+            append_audit_event(
+                connection, context, AuditAction.AUTHORIZATION_DENIED, object_type=ObjectType.JOB,
+                object_id=uuid.UUID(job_id), outcome=AuditOutcome.DENIED, error_code=error_code,
+            )
 
     def claim(self, worker_id: str) -> dict | None:
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
-            # 已发出的同步付费调用发生中断时，绝不自动重新提交。
             cursor.execute("""
-                WITH expired AS (
-                    SELECT id, remote_pollable AND NOT recover_only AS can_poll
-                    FROM generation_jobs WHERE status='running' AND (lease_until IS NULL OR lease_until <= now())
+                WITH expired AS MATERIALIZED (
+                    SELECT id FROM generation_jobs
+                    WHERE status='running' AND (lease_until IS NULL OR lease_until <= now())
                     FOR UPDATE SKIP LOCKED
                 )
-                UPDATE generation_jobs AS job
-                SET status=CASE WHEN expired.can_poll THEN 'waiting' ELSE 'uncertain' END,
-                    error=CASE WHEN NOT expired.can_poll THEN '执行进程中断，请核对供应商使用记录；已有响应可恢复保存' END,
-                    updated_at=now(), claimed_by=NULL, lease_until=NULL
-                FROM expired WHERE job.id=expired.id
-                  AND pg_try_advisory_xact_lock(18001832, hashtext(job.id))
-                RETURNING job.id, job.event_request_id, job.status
+                SELECT id FROM expired WHERE pg_try_advisory_xact_lock(18001832, hashtext(id))
             """)
-            for expired in cursor.fetchall():
-                self._append_generation_event(connection, expired, JobPhase.STATUS_CHANGED)
+            expired_ids = [row["id"] for row in cursor.fetchall()]
+            if expired_ids:
+                # Read committed denial evidence only after acquiring the dispatch fence.
+                self._settle_dispatch_denials(connection, cursor, expired_ids)
+                # 已发出的同步付费调用发生中断时，绝不自动重新提交。
+                cursor.execute("""
+                    UPDATE generation_jobs
+                    SET status=CASE WHEN remote_pollable AND NOT recover_only THEN 'waiting' ELSE 'uncertain' END,
+                        error=CASE WHEN NOT (remote_pollable AND NOT recover_only)
+                                   THEN '执行进程中断，请核对供应商使用记录；已有响应可恢复保存' END,
+                        updated_at=now(), claimed_by=NULL, lease_until=NULL
+                    WHERE id=ANY(%s) AND status='running'
+                    RETURNING id, event_request_id, status
+                """, (expired_ids,))
+                for expired in cursor.fetchall():
+                    self._append_generation_event(connection, expired, JobPhase.STATUS_CHANGED)
             cursor.execute("""
                 WITH candidate AS (
                     SELECT id FROM generation_jobs
@@ -620,13 +677,13 @@ class Store:
 
     @contextmanager
     def dispatch_handoff(self, job_id: str, worker_id: str, dispatch_id: str, *,
-                         prepared_job: dict | None = None):
+                         prepared_job: dict | None = None, reservation: tuple[str, int] | None = None):
         # Reclamation takes the same lock. Keep it through the adapter call; leases and
         # their heartbeats can still be renewed on a separate connection.
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute("SELECT pg_advisory_xact_lock(18001832, hashtext(%s))", (job_id,))
 
-            def verify():
+            def verify_submission():
                 try:
                     cursor.execute("""
                         SELECT project_id_uuid, authorization_id, authorization_consumed, request
@@ -654,6 +711,14 @@ class Store:
                     if not asset or not reference_in_project(asset, row["project_id_uuid"]):
                         raise AuthorizationDenied("authorization_scope_mismatch")
 
+            def verify():
+                try:
+                    verify_submission()
+                except AuthorizationDenied as denial:
+                    self._record_dispatch_denial(cursor, job_id, worker_id, reservation, denial.error_code)
+                    connection.commit()
+                    raise
+
             def enter_adapter():
                 verify()
                 # Commit evidence before calling the adapter while the outer connection
@@ -661,7 +726,7 @@ class Store:
                 with self.database() as evidence, evidence.cursor(cursor_factory=RealDictCursor) as writer:
                     writer.execute("""
                         UPDATE generation_provider_attempts SET handed_off_at=clock_timestamp()
-                        WHERE id=%s AND job_id=%s AND kind='submit' AND handed_off_at IS NULL
+                        WHERE id=%s AND job_id=%s AND kind='submit' AND handed_off_at IS NULL AND denial_code IS NULL
                         RETURNING attempt_no
                     """, (dispatch_id, job_id))
                     attempt = writer.fetchone()

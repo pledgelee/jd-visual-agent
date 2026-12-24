@@ -181,6 +181,19 @@ def check_provider_receipts():
         """, (job_id,))
         assert cursor.fetchall() == [("submitted",), ("responded",), ("responded",)]
 
+    denied, _ = store.create_job({"project_id": "fixture"}, str(uuid4()), "fixture-denial")
+    denied_id = denied["id"]
+    assert store.claim(worker)["id"] == denied_id
+    dispatch_id = store.begin_job_dispatch(denied_id, worker)
+    store.deny_job_submission(denied_id, worker, reservation=None)
+    assert store.job(denied_id)["status"] == "failed"
+    with store.database() as connection, connection.cursor() as cursor:
+        cursor.execute("""
+            SELECT denial_code, denied_authorization_id, denied_image_count, handed_off_at
+            FROM generation_provider_attempts WHERE id=%s
+        """, (dispatch_id,))
+        assert cursor.fetchone() == ("authorization_invalid", None, None, None)
+
 
 def check_asset_intent(private):
     store = Store()

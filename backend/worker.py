@@ -154,15 +154,14 @@ class Worker:
                         reference = (self.store.read_asset(asset), asset["mime"]) if asset else None
                     except StorageUnavailable:
                         if reservation:
-                            self.store.deny_job_submission(
-                                job_id, self.id, reservation=reservation, error="提交前无法读取参考素材",
-                                error_code=ErrorCode.STORAGE_UNAVAILABLE,
-                            )
-                            return True
+                            self.store.begin_job_dispatch(job_id, self.id)
+                            raise AuthorizationDenied(
+                                "reference_storage_unavailable", error_code=ErrorCode.STORAGE_UNAVAILABLE,
+                            ) from None
                         raise
                     dispatch_id = self.store.begin_job_dispatch(job_id, self.id)
                     submit = provider.submit
-                    handoff_scope = {"prepared_job": job} if requires_authorization or project_id else {}
+                    handoff_scope = {"prepared_job": job, "reservation": reservation} if requires_authorization or project_id else {}
                     with self.store.dispatch_handoff(job_id, self.id, dispatch_id, **handoff_scope) as enter_adapter:
                         enter_adapter()
                         # From this point a provider request may have been made.
@@ -214,8 +213,8 @@ class Worker:
                 job_id, "uncertain" if error.uncertain else "failed", worker_id=self.id, error=str(error),
                 error_code=provider_error_code(error),
             )
-        except AuthorizationDenied:
-            self.store.deny_job_submission(job_id, self.id, reservation=reservation)
+        except AuthorizationDenied as denial:
+            self.store.deny_job_submission(job_id, self.id, reservation=reservation, error_code=denial.error_code)
         except LeaseLost:
             logger.warning("Generation job %s no longer belongs to this worker", job_id)
         except Exception:

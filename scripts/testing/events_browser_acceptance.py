@@ -20,6 +20,7 @@ from backend.events import (
 )
 from backend.migrations import migrate
 from backend.store import Store
+from backend.worker import response_path
 from scripts.testing.account_browser_acceptance import require_fixture
 from scripts.testing.local_services import LOOPBACK, await_ready, local_port, loopback_certificate, service
 
@@ -74,6 +75,29 @@ def bootstrap(client):
     client.headers["X-JD-Session"] = client.get("/api/setup").json()["csrf_token"]
 
 
+def seed_job_operations(owner, project, operator_id, env):
+    operations = []
+    store = Store()
+    for operation, action in (("cancel", "job_cancelled"), ("recover", "job_recovered")):
+        job, _ = store.create_job(
+            {"project_id": project, "project_id_uuid": project, "requested_by": operator_id},
+            str(uuid4()), "synthetic-job-operation",
+        )
+        job_id = job["id"]
+        if operation == "recover":
+            with store.database() as connection, connection.cursor() as cursor:
+                cursor.execute("UPDATE generation_jobs SET status='save_failed' WHERE id=%s", (job_id,))
+            cache = response_path(Path(env["JD_GENERATION_DATA"]), job_id)
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text('{"status":"succeeded","outputs":[]}', encoding="utf-8")
+        response = owner.post(f"/api/jobs/{job_id}/{operation}")
+        assert response.status_code == 200, (operation, response.status_code)
+        request_id = response.headers["X-Request-ID"]
+        assert request_id != job["event_request_id"]
+        operations.append(dict(action=action, job=job_id, request=request_id, original=job["event_request_id"]))
+    return operations
+
+
 def seed(origin, verify, env, job):
     with httpx.Client(base_url=origin, headers={"Origin": origin}, trust_env=False, verify=verify) as owner, \
          httpx.Client(base_url=origin, headers={"Origin": origin}, trust_env=False, verify=verify) as operator:
@@ -89,6 +113,7 @@ def seed(origin, verify, env, job):
         unrelated = send(owner, "/api/projects", {"name": "T26 unrelated project"}, 201)["project"]["id"]
         operator_id = invited["member"]["id"]
         send(owner, f"/api/projects/{project}/members", {"user_id": operator_id}, 201)
+        operations = seed_job_operations(owner, project, operator_id, env) if env["JD_T26_MODE"] == "integrated" else []
 
     if env["JD_T26_MODE"] == "integrated":
         # The normal resolver needs a persisted formal job under this project.
@@ -116,7 +141,7 @@ def seed(origin, verify, env, job):
         occurred_before = cursor.fetchone()[0].isoformat()
     return dict(project=project, unrelated=unrelated, operator=operator_id, job=str(job), incident=str(incident),
                 charge=str(charge_id), occurredBefore=occurred_before,
-                ownerPassword=OWNER_PASSWORD, operatorPassword=OPERATOR_PASSWORD)
+                ownerPassword=OWNER_PASSWORD, operatorPassword=OPERATOR_PASSWORD, operations=operations)
 
 
 def run(root, browser, evidence, integrated):
