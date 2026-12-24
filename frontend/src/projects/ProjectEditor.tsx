@@ -170,6 +170,13 @@ export function ProjectEditor({ api, id, members, suffix, focus }: {
       </fieldset>
     </form>}
     {project && <>
+      {project.archived_at && <ProjectJobHistory api={api} projectId={project.id} onDenied={failure => {
+        const denied = accountError(failure);
+        setError(denied);
+        if (denied.code === "http_403" || denied.code === "project_access_denied") {
+          setProject(undefined);
+        }
+      }} />}
       {step === "input" && <ProductEditor api={api} project={project} form={form}
         setForm={next => { setForm(next); setError(null); setNotice(""); }}
         disabled={busy || !!dirty || !!conflict} run={run}
