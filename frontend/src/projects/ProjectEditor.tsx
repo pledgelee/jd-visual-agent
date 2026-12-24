@@ -5,11 +5,13 @@ import { displayDate, ErrorMessage } from "../accounts/components";
 import { stages, type Project } from "./ProjectWorkspace";
 import { ProductEditor, ProductTables, rebaseForm, useUnsavedProduct, type ProductForm, type Products } from "./ProductEditor";
 import { ProjectJobHistory } from "./ProjectJobHistory";
+import { WorkPanel, type WorkItem } from "./WorkPanel";
 
 export type Detail = Project & Products & {
-  members: Pick<Member,"display_name"|"id"|"role">[];
+  members: Pick<Member,"display_name"|"id"|"role"|"status">[];
   assignments: {id:string; kind:string; assignee:string}[];
   timeline: {id:string; version:number; stage:string; action:string; created_at:string}[];
+  work_items: WorkItem[];
 };
 const labels: Record<string,string> = { name:"项目名称", category:"商品类目", specification:"主推规格",
   skus:"SKU 台账", parameter_drafts:"参数草稿",
@@ -23,8 +25,8 @@ const fields = ["name","category","specification"] as const;
 const blank = { name:"", category:"", specification:"" };
 const values = (p: Detail) => ({ name:p.name, category:p.category, specification:p.specification });
 
-export function ProjectEditor({ api, id, members, suffix }: {
-  api: Accounts; id: string; members: Member[] | null; suffix: string;
+export function ProjectEditor({ api, id, members, suffix, focus }: {
+  api: Accounts; id: string; members: Member[] | null; suffix: string; focus?: string | null;
 }) {
   const [project, setProject] = useState<Detail>();
   const [draft, setDraft] = useState(blank);
@@ -172,6 +174,11 @@ export function ProjectEditor({ api, id, members, suffix }: {
         setForm={next => { setForm(next); setError(null); setNotice(""); }}
         disabled={busy || !!dirty || !!conflict} run={run}
         saved={p => { read(p); setNotice("商品资料已保存"); }} />}
+      <WorkPanel project={project} focus={focus ?? null} disabled={busy || !!dirty || !!conflict}
+        error={error} send={(path, payload) => run(async () => {
+          await api.projectRequest(url + "/work-items" + path, payload);
+          read((await api.projectRequest<{project:Detail}>(url)).project);
+        })} />
       <div className="account-columns project-secondary">
         <div>
           <h3>未决任务 · {project.pending_count}</h3>
