@@ -644,6 +644,134 @@ class PermissionApiTests(unittest.TestCase):
         actions = self.owner.get(f"/api/jobs/{job['id']}/events", params=filters).json()["items"]
         self.assertEqual([row["action"] for row in reversed(actions)], ["created", "claimed", "prepared", "status_changed"])
 
+    def test_replacement_worker_retries_a_rolled_back_pre_provider_release(self):
+        worker, provider = self.generation()
+        project = self.project()
+        authorization = self.grant(project)
+        operator, operator_id = self.operator()
+        self.assertEqual(self.owner.post(f"/api/projects/{project}/members", json={"user_id": operator_id}).status_code, 201)
+        created = operator.post("/api/jobs", json=self.job_input(
+            project, authorization, idempotency_key=str(uuid4()),
+        ))
+        self.assertEqual(created.status_code, 202, created.text)
+        job_id = created.json()["job"]["id"]
+        filters = {"request_id": created.headers["X-Request-ID"]}
+        begin_dispatch = self.store.begin_job_dispatch
+
+        def revoke_after_dispatch_intent(*args):
+            dispatch_id = begin_dispatch(*args)
+            response = self.owner.post(f"/api/projects/{project}/authorizations/{authorization}/revoke")
+            self.assertEqual(response.status_code, 200, response.text)
+            return dispatch_id
+
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("""
+                CREATE FUNCTION fail_quota_release() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'synthetic quota release audit fault'; END $$;
+                CREATE TRIGGER fail_quota_release BEFORE INSERT ON audit_events
+                FOR EACH ROW WHEN (NEW.action = 'quota_released') EXECUTE FUNCTION fail_quota_release();
+            """)
+        with patch.object(self.store, "begin_job_dispatch", side_effect=revoke_after_dispatch_intent):
+            with self.assertRaises(psycopg2.errors.RaiseException):
+                worker.run_once()
+        old_job = self.store.job(job_id)
+        self.assertEqual(old_job["status"], "running")
+        self.assertTrue(old_job["authorization_consumed"])
+        self.assertFalse(provider.log.exists())
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT used_calls, used_images FROM execution_authorizations WHERE id=%s", (authorization,))
+            self.assertEqual(cursor.fetchone(), (1, 1))
+            cursor.execute("UPDATE generation_jobs SET lease_until=now()-interval '1 second' WHERE id=%s", (job_id,))
+
+        replacement = Worker(Store(), worker.registry, worker.data_dir)
+        with self.assertRaises(psycopg2.errors.RaiseException):
+            replacement.run_once()
+        self.assertEqual(self.store.job(job_id)["status"], "running")
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("DROP TRIGGER fail_quota_release ON audit_events")
+            cursor.execute("UPDATE generation_jobs SET request=request || %s WHERE id=%s",
+                           (Json({"count": 2}), job_id))
+        for _ in range(2):
+            self.assertFalse(replacement.run_once())
+        final_job = self.store.job(job_id)
+        self.assertEqual(final_job["status"], "failed")
+        self.assertFalse(final_job["authorization_consumed"])
+        self.assertEqual(final_job["dispatch_id"], old_job["dispatch_id"])
+        self.assertFalse(provider.log.exists())
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT used_calls, used_images FROM execution_authorizations WHERE id=%s", (authorization,))
+            self.assertEqual(cursor.fetchone(), (0, 0))
+
+        audits = self.owner.get("/api/audit-events", params=filters).json()["items"]
+        self.assertEqual([row["action"] for row in audits], ["authorization_denied", "quota_released", "quota_consumed"])
+        denial, release = audits[:2]
+        self.assertEqual((denial["object_id"], denial["error_code"]), (job_id, "authorization_invalid"))
+        self.assertEqual((release["object_id"], release["usage"]), (authorization, {"image_count": 1}))
+        rows = operator.get(f"/api/jobs/{job_id}/events", params=filters).json()["items"]
+        self.assertEqual([row["action"] for row in rows], ["status_changed", "prepared", "claimed", "created"])
+        self.assertEqual((rows[0]["result"], rows[0]["error_code"], rows[0]["attempt_no"]),
+                         ("failed", "authorization_invalid", 1))
+        self.assertTrue(all(row["actor_id"] == operator_id and row["request_id"] == filters["request_id"]
+                            for row in [*rows, *audits]))
+
+    def test_replacement_worker_keeps_historical_and_handed_off_attempts_uncertain(self):
+        worker, provider = self.generation()
+        owner = self.new_owner_client()
+        project = self.project()
+        authorization = self.grant(project)
+        for historical in (True, False):
+            with self.subTest(historical=historical):
+                created = owner.post("/api/jobs", json=self.job_input(
+                    project, authorization, idempotency_key=str(uuid4()),
+                ))
+                self.assertEqual(created.status_code, 202, created.text)
+                job_id = created.json()["job"]["id"]
+                filters = {"request_id": created.headers["X-Request-ID"]}
+                self.assertEqual(self.store.claim(worker.id)["id"], job_id)
+                self.assertEqual(self.store.consume_execution_authorization(job_id, worker.id), (True, None))
+                dispatch_id = self.store.begin_job_dispatch(job_id, worker.id)
+                if not historical:
+                    with self.store.dispatch_handoff(job_id, worker.id, dispatch_id) as enter_adapter:
+                        enter_adapter()
+                with self.store.database() as connection, connection.cursor() as cursor:
+                    if historical:
+                        cursor.execute("UPDATE generation_provider_attempts SET attempt_no=NULL WHERE id=%s",
+                                       (dispatch_id,))
+                    cursor.execute("UPDATE generation_jobs SET lease_until=now()-interval '1 second' WHERE id=%s",
+                                   (job_id,))
+                replacement = Worker(Store(), worker.registry, worker.data_dir)
+                self.assertFalse(replacement.run_once())
+                final_job = self.store.job(job_id)
+                self.assertEqual((final_job["status"], final_job["authorization_consumed"]), ("uncertain", True))
+                audits = owner.get("/api/audit-events", params=filters).json()["items"]
+                self.assertEqual([row["action"] for row in audits], ["quota_consumed"])
+        self.assertFalse(provider.log.exists())
+
+    def test_worker_releases_quota_when_reference_storage_fails_before_handoff(self):
+        worker, provider = self.generation()
+        owner = self.new_owner_client()
+        project = self.project()
+        uploaded = owner.post(f"/api/assets?project_id={project}", content=image_bytes())
+        self.assertEqual(uploaded.status_code, 201, uploaded.text)
+        reference = uploaded.json()["id"]
+        authorization = self.grant(project, operation="edit", scope={"reference_asset_id": reference})
+        created = owner.post("/api/jobs", json=self.job_input(
+            project, authorization, operation="edit", reference_asset_id=reference, idempotency_key=str(uuid4()),
+        ))
+        self.assertEqual(created.status_code, 202, created.text)
+        job_id = created.json()["job"]["id"]
+        filters = {"request_id": created.headers["X-Request-ID"]}
+        with patch.object(self.store, "read_asset", side_effect=StorageUnavailable("synthetic storage fault")):
+            self.assertTrue(worker.run_once())
+        self.assertFalse(provider.log.exists())
+        job = self.store.job(job_id)
+        self.assertEqual((job["status"], job["authorization_consumed"]), ("failed", False))
+        audits = owner.get("/api/audit-events", params=filters).json()["items"]
+        self.assertEqual([row["action"] for row in audits], ["quota_released", "quota_consumed"])
+        rows = owner.get(f"/api/jobs/{job_id}/events", params=filters).json()["items"]
+        self.assertEqual((rows[0]["result"], rows[0]["error_code"]), ("failed", "storage_unavailable"))
+        self.assertNotIn("submitted", [row["action"] for row in rows])
+
     def test_worker_submits_authorized_same_project_reference_after_logout(self):
         worker, provider = self.generation()
         project = self.project()

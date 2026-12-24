@@ -157,7 +157,9 @@ async function ownerChecks(owner) {
   }, 422);
   await alert(owner, "事件查询参数无效").waitFor();
   await observe(owner, "GET", errorsPath, () => button(owner, "清空筛选").click());
-  await owner.getByRole("link", { name: seed.job, exact: true }).click();
+  const correlated = await observe(owner, "GET", `/api/jobs/${seed.job}/events`,
+    () => owner.getByRole("link", { name: seed.job, exact: true }).click());
+  assert.equal(new URL(correlated.response.url()).searchParams.get("request_id"), seed.incident);
   await heading(owner, "任务事件").waitFor();
   await owner.getByText(seed.charge, { exact: true }).waitFor();
   const [, jobExport] = await Promise.all([
@@ -168,6 +170,24 @@ async function ownerChecks(owner) {
     kind: "job", request_id: seed.incident, limit: 25, object_type: "job", object_id: seed.job,
   });
   assert.equal(jobExport.payload.items.length, 2);
+}
+
+async function operationLinks(owner) {
+  for (const { action, job, request, original } of seed.operations) {
+    const audit = await observe(owner, "GET", auditPath, () => open(owner, `/events/audit?request_id=${request}`));
+    assert.deepEqual(audit.payload.items.map((item) => [item.action, item.object_id]), [[action, job]]);
+    const history = await observe(owner, "GET", `/api/jobs/${job}/events`,
+      () => owner.getByRole("link", { name: job, exact: true }).click());
+    assert.equal(new URL(history.response.url()).searchParams.has("request_id"), false);
+    assert.deepEqual(history.payload.items.map((item) => [item.action, item.request_id]), [
+      [action === "job_cancelled" ? "status_changed" : "recovered", original], ["created", original],
+    ]);
+    await heading(owner, "任务事件").waitFor();
+    assert.equal(await field(owner, "请求编号").inputValue(), "");
+    await heading(owner, "创建任务").waitFor();
+    if (evidence) await owner.screenshot({ path: join(evidence, `${action}-history.png`), fullPage: true });
+    console.log(`${action} opened original lifecycle ${original} for job ${job}`);
+  }
 }
 
 async function operatorChecks(operator, owner, ownerHeaders) {
@@ -210,6 +230,7 @@ async function main() {
     const operator = await operatorContext.newPage();
     await open(owner, "/events/audit");
     await ownerChecks(owner);
+    await operationLinks(owner);
     await operatorChecks(operator, owner, ownerHeaders);
     for (const page of [owner, operator]) {
       assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);

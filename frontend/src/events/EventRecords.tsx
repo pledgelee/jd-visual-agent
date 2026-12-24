@@ -14,6 +14,7 @@ const actionNames: Record<string, string> = {
   budget_reserved: "占用额度", charge_recorded: "记录费用", billing_reconciled: "核对账目",
   export_download_issued: "签发导出下载", permission_denied: "拒绝访问",
   authorization_denied: "拒绝执行授权", authorization_revoked: "撤回执行授权",
+  job_cancelled: "取消任务", job_recovered: "请求恢复任务",
   created: "创建任务", claimed: "领取任务", prepared: "准备调用", submitted: "进入供应商调用",
   responded: "收到供应商响应", progressed: "更新进度", saved: "保存产物", recovered: "恢复任务",
   status_changed: "变更任务状态", startup: "启动", database: "数据库",
@@ -34,6 +35,7 @@ export function EventRecords({ items, location, requestId, owner }: {
   return (
     <ol className="event-records">
       {items.map((item) => {
+        const operationAudit = item.kind === "audit" && (item.action === "job_cancelled" || item.action === "job_recovered");
         const objectName = item.object_type && (
           objectNames[item.object_type as keyof typeof objectNames] ?? item.object_type
         );
@@ -62,7 +64,7 @@ export function EventRecords({ items, location, requestId, owner }: {
               {objectName && <div>
                 <dt>{objectName}{item.object_id ? "编号" : ""}</dt>
                 <dd>{item.object_id && item.object_type === "job" && location.view !== "job" ?
-                  <a href={eventHref({ view: "job", id: item.object_id, requestId: item.request_id })}>
+                  <a href={eventHref({ view: "job", id: item.object_id, requestId: operationAudit ? undefined : item.request_id })}>
                     <code>{item.object_id}</code>
                   </a> : item.object_id ? <code>{item.object_id}</code> : "—"}
                   {item.object_version !== null && <span> · 版本 {item.object_version}</span>}
