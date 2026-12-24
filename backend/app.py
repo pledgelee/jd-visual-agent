@@ -184,9 +184,13 @@ def create_app() -> FastAPI:
             request.method == "GET" and request.headers.get("X-JD-Workbench-Poll") == "1"
             and (path == "/api/jobs" or re.fullmatch(r"/api/projects/[^/]+/authorizations", path) is not None)
         )
+        passive_preview = (
+            request.method == "GET" and re.fullmatch(r"/api/assets/[^/]+", path) is not None
+            and request.query_params.get("preview") == "1" and "download" not in request.query_params
+        )
         with store.database() as connection:
             accounts = Accounts(connection, request_id_for(request))
-            if accounts.authenticate(cookie, touch=not passive_poll):
+            if accounts.authenticate(cookie, touch=not (passive_poll or passive_preview)):
                 access = accounts.access()
                 request.state.diagnostic_access = access
                 return access

@@ -410,6 +410,7 @@ async function scenario(browser) {
   await capture(operator, "formal-job-events");
   console.log("Edge operator: workbench links opened the joined project's timeline and the formal job's recorded events.");
 
+  await operator.setViewportSize({ width: 1280, height: 2400 });
   await openWorkbench(operator);
   const auth = await observe(operator, "GET", path, () => field(operator, "选择项目").selectOption(joined));
   assert.equal(await auth.request().headerValue("x-jd-workbench-poll"), null);
@@ -418,20 +419,34 @@ async function scenario(browser) {
   assert(currentSession);
   const age = phase => execFileSync(python, ["-B", "-m", "scripts.testing.account_browser_acceptance",
     "--age-session", currentSession.id, phase]);
+  age("before");
+  await checkDownload(operator, operatorDownload);
+  age("cross");
+  assert.equal((await operator.request.get(origin + "/api/auth/session")).status(), 200,
+    "interactive download must renew idle activity");
+
   const waitForPolls = status => Promise.all(["/api/jobs", path].map(pollPath => operator.waitForResponse(async response =>
     new URL(response.url()).pathname === pollPath && response.request().method() === "GET" &&
     response.status() === status && await response.request().headerValue("x-jd-workbench-poll") === "1",
   )));
   age("before");
   await waitForPolls(200);
-  const expires = operator.waitForResponse(async response =>
-    ["/api/jobs", path].includes(new URL(response.url()).pathname) && response.status() === 401 &&
-    await response.request().headerValue("x-jd-workbench-poll") === "1");
+  const backgroundPrompt = "同项目成员生成的合成预览";
+  const { job: backgroundJob } = await direct(owner, "POST", "/api/jobs", 202, {
+    ...formalPayload, provider_id: "qa-simulated", model: "qa-simulated-model",
+    quality: "low", count: 1, prompt: backgroundPrompt, idempotency_key: randomUUID(),
+  });
+  const backgroundCard = operator.locator(`[data-job-id="${backgroundJob.id}"]`);
+  const preview = backgroundCard.getByRole("img", { name: backgroundPrompt, exact: true });
+  await preview.waitFor();
+  await preview.evaluate(image => image.decode());
+
   age("cross");
-  await expires;
+  assert.equal((await operator.request.get(origin + "/api/auth/session")).status(), 401,
+    "automatic output preview must preserve the original idle deadline");
   await operator.getByRole("heading", { name: "登录店铺" }).waitFor();
   await capture(operator, "idle-workbench-expired");
-  console.log("Edge operator: passive job and authorization polls respected the original idle deadline.");
+  console.log("Edge operator: passive job and authorization polls and a newly rendered output respected the original idle deadline.");
 
   assert.deepEqual(await operator.evaluate(() => Object.keys(localStorage)), []);
   assert.deepEqual(pageErrors, []);

@@ -409,7 +409,7 @@ function renderJob(job) {
       figure.className = 'output';
       const video = asset.mime.startsWith('video/');
       const image = document.createElement(video ? 'video' : 'img');
-      image.src = asset.url;
+      image.src = asset.url + '?preview=1';
       if (video) {
         image.controls = true;
         image.preload = 'metadata';

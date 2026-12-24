@@ -255,7 +255,7 @@
 
 已登录的请求人在可访问项目提交新任务时，缺少授权、授权失效、范围不匹配或额度不足会返回 403。项目审计写入一条 `permission_denied`，使用 `authorization_invalid` 错误码及与响应 `X-Request-ID` 相同的服务端编号。运营因缺少有效项目成员身份而被拒绝读取授权列表时记录 `project_access_denied`。运营尝试创建或撤回授权时返回 403 并记录 `access_denied`。拒绝审计仅记录店铺、请求人、同店项目和允许的事件字段。
 
-工作台定时请求 `GET /api/jobs` 和 `GET /api/projects/{id}/authorizations` 时携带 `X-JD-Workbench-Poll: 1`。服务端验证会话和对象权限，保持原空闲截止时间。交互请求继续刷新活动时间，写请求忽略该标记并照常验证 CSRF。轮询收到 401 时，工作台返回登录页。
+工作台定时请求 `GET /api/jobs` 和 `GET /api/projects/{id}/authorizations` 时携带 `X-JD-Workbench-Poll: 1`，自动预览通过 `GET /api/assets/{id}?preview=1` 读取。服务端验证会话和对象权限，保持原空闲截止时间。交互请求与主动下载继续刷新活动时间，写请求照常验证 CSRF。轮询收到 401 时，工作台返回登录页。
 
 工作台为当前可见的活动项目提供 `/app#/projects/{id}/timeline` 入口。任务摘要中的 `event_project_id` 是当前账号可见的正式项目绑定，未绑定时返回 `null`。匹配当前项目的任务可打开 `/app#/jobs/{id}/events`，两个页面均通过 T-26 接口重新核权。
 
