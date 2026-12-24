@@ -231,11 +231,13 @@ class Projects:
 
     def cancel(self, pid, expected):
         self.check(pid, "project.manage", expected)
+        from backend.project_work import WORKFLOWS
+        from backend.work_items import WorkItems
+        WorkItems(self, pid).cancel_open(WORKFLOWS)
         self.db.execute("""UPDATE projects SET status='cancelled', archived_at=clock_timestamp(),
             version=version+1,updated_at=clock_timestamp() WHERE id=%s""", pid)
         self.db.execute("""UPDATE account_assignments SET completed_at=clock_timestamp()
             WHERE project_id=%s AND kind='project_input' AND completed_at IS NULL""", pid)
-        self.db.execute("""UPDATE work_items SET status='cancelled' WHERE project_id=%s AND status IN ('open','in_progress')""", pid)
         self.record(pid, "cancelled", ["status", "archived_at"])
         return self.detail(pid)
 
