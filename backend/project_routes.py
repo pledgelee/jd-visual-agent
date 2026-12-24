@@ -10,6 +10,7 @@ from backend.accounts import Accounts
 from backend.event_routes import request_id_for
 from backend.permissions import PermissionDenied
 from backend.projects import Projects, ProjectError, STAGES
+from backend.product_routes import product_router
 
 
 class Input(BaseModel):
@@ -128,6 +129,8 @@ def project_router(store, server, require_schema):
     def advance(request: Request, project_id: UUID, data: Advance):
         with transaction(request) as service:
             return service.advance(str(project_id), data)
+
+    router.include_router(product_router(transaction))
 
     @router.post("/projects/{project_id}/cancel")
     def cancel(request: Request, project_id: UUID, data: Expected):

@@ -145,6 +145,41 @@ $evidence = Join-Path $env:TEMP 'jd-t01-ctx_e2961c4dc481'
 
 `--history` 在隔离 S3Proxy 暂停私有桶，让合成任务进入保存失败后取消项目。恢复桶并用新会话从“我的任务 → 历史”找回原任务，验证恢复保存、下载内容、任务事件、选择器排除归档及移出成员后的访问拒绝。核对供应商只提交一次、原授权用量和私有产物。
 
+<a id="t06-products"></a>
+
+## T-06 商品与手工参数草稿
+
+沿用上文的 `$py`、`$fixture`、`$services`、`$browser`。在 T-01 的项目浏览器流程中调用 [商品验收](products_browser_acceptance.cjs)，从根入口创建真实工作区项目。截图保存在仓库外。
+
+```powershell
+$evidence = Join-Path $env:TEMP 'jd-t06-products'
+& $py -X utf8 -B -m pip check
+npm.cmd --prefix frontend ci --no-audit --no-fund
+npm.cmd --prefix frontend run build
+node --check frontend/generation.js
+node --check scripts/testing/projects_browser_acceptance.cjs
+node --check scripts/testing/products_browser_acceptance.cjs
+& $py -X utf8 -B -m unittest discover -s ops -p 'test_*.py' -v
+& $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m unittest discover -s tests -p test_products.py -v
+& $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m unittest discover -s tests -v
+& $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m unittest discover -s tests -k dispatch -k handoff -k cancel -k reservation -k recovered -v
+& $py -X utf8 -B $fixture @services --deployment-roles -- $py -X utf8 -B -m scripts.testing.deployment_roles
+& $py -X utf8 -B $fixture @services --deployment-roles --legacy -- $py -X utf8 -B -m scripts.testing.deployment_roles
+& $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m scripts.testing.account_browser_acceptance --browser $browser
+& $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m scripts.testing.account_browser_acceptance --browser $browser --projects --evidence $evidence
+& $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m scripts.testing.workbench_browser_acceptance --browser $browser
+& $py -X utf8 -B scripts/docs/publish_reader.py
+& $py -X utf8 -B scripts/docs/build_mindmap.py
+& $py -X utf8 -B scripts/docs/check_docs.py
+git diff --check
+```
+
+2026-12-24 在 Windows、Python 3.12、PostgreSQL 17.12、S3Proxy 4.3.0 和 Edge 159.0.4402.72 上验证。以上命令最终退出码均为 0。未连接正式数据库、存储或付费供应商。测试由本工作树实施者执行。
+
+- 应用 129 项通过，商品子集 7 项，派发与恢复子集 13 项，另有启动器 9 项。迁移 0014 重跑无新增。0013 旧项目的编号、版本 7、规格和原待办保留，未生成虚构 SKU。受限角色可写入并查询影响，无删除 SKU、改写草稿或回执的权限。
+- 项目页初测暴露缺少入口、未保存跳转提示和来源选择定位问题。修复后，375 像素运营页面和桌面负责人页面验证三色增改、同号拒绝、离开提示、断网保留、双端 409 和人工合并。丢弃已提交的第一条参数响应后，同键重试只保留一条。两来源异值刷新后仍可见，停用前显示两条引用，停用后启用数由 3 变 2，重新启用回到 3。截图为 `sku-mobile.png`、`sku-desktop.png` 和 `sku-conflict.png`。
+- 空白及非法输入、跨项目拒绝、撤权后重放、并发停用、只读历史和版本冲突见 [API 用例](../../tests/test_products.py)。归档后影响查询也返回不可停用。账号、待办和旧工作台独立回归通过。[AC 边界与下游联调](../../docs/PROGRESS.md)及[迁移恢复办法](../../docs/DATABASE.md)另列。
+
 <a id="t03-workbench-acceptance"></a>
 
 ## T-03 工作台浏览器联调

@@ -57,8 +57,12 @@ for row in page.select('tbody tr'):
     first = row.find('td')
     label = first.get_text(strip=True)
     if re.fullmatch(r'AC-\d{2}',label):
+        # Progress tables can reference a case by code without defining it.
+        anchor = first.find(id=label.lower())
+        if anchor is None:
+            continue
         row['id']=label.lower()
-        first.find(id=row['id']).decompose()
+        anchor.decompose()
         cases.append((row['id'], label + ' ' + row.find_all('td')[1].get_text()))
     elif re.fullmatch(r'D-\d{2}',label):
         row['id']=label.lower()

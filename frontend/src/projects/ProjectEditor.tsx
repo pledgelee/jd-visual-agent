@@ -1,18 +1,21 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CircleAlert, Save, UserMinus, UserPlus } from "lucide-react";
 import { accountError, type AccountError, type Accounts, type Member } from "../accounts/api";
 import { displayDate, ErrorMessage } from "../accounts/components";
 import { stages, type Project } from "./ProjectWorkspace";
+import { ProductEditor, ProductTables, rebaseForm, useUnsavedProduct, type ProductForm, type Products } from "./ProductEditor";
 import { ProjectJobHistory } from "./ProjectJobHistory";
 
-type Detail = Project & {
+export type Detail = Project & Products & {
   members: Pick<Member,"display_name"|"id"|"role">[];
   assignments: {id:string; kind:string; assignee:string}[];
   timeline: {id:string; version:number; stage:string; action:string; created_at:string}[];
 };
 const labels: Record<string,string> = { name:"项目名称", category:"商品类目", specification:"主推规格",
+  skus:"SKU 台账", parameter_drafts:"参数草稿",
   members:"成员", status:"项目状态", assignee:"处理人", owner_id:"负责人", archived_at:"归档时间" };
 const actions: Record<string,string> = {
+  sku_created:"添加 SKU", sku_edited:"更新 SKU", parameter_added:"添加参数草稿",
   imported:"导入原项目", created:"创建项目", edited:"修改项目资料", cancelled:"取消项目", reassigned:"转交任务",
   owner_changed:"变更负责人", project_member_added:"加入成员", project_member_removed:"移出成员", project_member_restored:"恢复成员",
 };
@@ -25,7 +28,8 @@ export function ProjectEditor({ api, id, members, suffix }: {
 }) {
   const [project, setProject] = useState<Detail>();
   const [draft, setDraft] = useState(blank);
-  // The editor remounts for each new project. Preserve unresolved attempts across edits within this form.
+  const [form, setForm] = useState<ProductForm>(null);
+  useUnsavedProduct(form);
   const creationKeys = useRef(new Map<string, string>());
   const [step, setStep] = useState("input");
   const [error, setError] = useState<AccountError|null>(null);
@@ -37,10 +41,12 @@ export function ProjectEditor({ api, id, members, suffix }: {
   const conflict = error?.code === "version_conflict" ? error.current as Detail : undefined;
   const manage = project?.allowed_actions.includes("project.manage");
   const dirty = project && fields.some(k => project[k] !== draft[k]);
+  const pending = busy || dirty || !!conflict || !!form;
 
   function read(p: Detail) {
     setProject(p);
     setDraft(values(p));
+    setForm(null);
     setStep(p.stage);
     setError(null);
   }
@@ -54,12 +60,6 @@ export function ProjectEditor({ api, id, members, suffix }: {
     return () => { active = false; };
   }, [api, creating, url, retry]);
 
-  const showFailure = useCallback((failure: unknown) => {
-    const err = accountError(failure);
-    setError(err);
-    if (err.code === "http_403" || err.code === "project_access_denied") setProject(undefined);
-  }, []);
-
   async function run(operation: () => Promise<void>) {
     if (busy) return;
     setBusy(true);
@@ -68,7 +68,12 @@ export function ProjectEditor({ api, id, members, suffix }: {
     try {
       await operation();
     } catch (failure) {
-      showFailure(failure);
+      const err = accountError(failure);
+      setError(err);
+      if (err.code === "http_403" || err.code === "project_access_denied") {
+        setForm(null);
+        setProject(undefined);
+      }
     } finally {
       setBusy(false);
     }
@@ -109,7 +114,11 @@ export function ProjectEditor({ api, id, members, suffix }: {
     {project && <>
       <nav className="project-steps" aria-label="七步工作区">
         {Object.entries(stages).map(([k,label],i) =>
-          <button key={k} aria-current={step===k ? "page" : undefined} onClick={() => setStep(k)}>{i+1} {label}</button>)}
+          <button key={k} aria-current={step===k ? "page" : undefined} onClick={() => {
+            if (form && form.kind !== "impact" && step !== k && !confirm("有未保存的商品资料，确认放弃并切换步骤？")) return;
+            if (step !== k) setForm(null);
+            setStep(k);
+          }}>{i+1} {label}</button>)}
       </nav>
       <p className="step-status">
         {project.archived_at ? (project.status === "cancelled" ? "已取消" : "已归档") : "当前阶段"} · {stages[project.stage]}
@@ -122,6 +131,8 @@ export function ProjectEditor({ api, id, members, suffix }: {
     {notice && <p className="account-feedback" role="status">{notice}</p>}
     {conflict && <div className="account-stack">
       <h3>服务器版本 {conflict.version} · 变更了{Object.keys(error?.differences || {}).map(k => labels[k] || k).join("、")}</h3>
+      {!!(error?.differences?.skus || error?.differences?.parameter_drafts) &&
+        <ProductTables project={conflict} />}
       <table className="account-table"><thead><tr><th>字段</th><th>本次输入</th><th>服务器</th></tr></thead>
         <tbody>{fields.map(k => <tr key={k}><td>{labels[k]}</td><td>{draft[k] || "空"}</td><td>{conflict[k] || "空"}</td></tr>)}</tbody>
       </table>
@@ -130,14 +141,21 @@ export function ProjectEditor({ api, id, members, suffix }: {
         {!conflict.archived_at && <button onClick={() => {
           const merged = values(conflict);
           for (const k of fields) if (project![k] !== draft[k]) merged[k] = draft[k];
+          const next = rebaseForm(form, project!, conflict);
           read(conflict);
+          setForm(next);
           setDraft(merged);
-          setNotice("已保留本次修改，请核对后保存");
+          if (form?.kind === "parameter" && next?.kind === "parameter" &&
+              next.fields.sku_ids.length !== form.fields.sku_ids.length) {
+            setNotice("部分 SKU 已停用，请重新核对适用范围后保存");
+          } else {
+            setNotice(form?.kind === "impact" ? "项目已更新，请重新查看停用影响" : "已保留本次修改，请核对后保存");
+          }
         }}>保留我的修改</button>}
       </div>
     </div>}
     {(step === "input" || creating) && <form onSubmit={event => { event.preventDefault(); void run(save); }}>
-      <fieldset className="account-fields project-fields" disabled={busy || !!conflict}>
+      <fieldset className="account-fields project-fields" disabled={busy || !!conflict || !!form}>
         {fields.map(k => <label key={k}>{labels[k]}
           <input value={draft[k]} readOnly={!editing} required={k === "name"} maxLength={k === "category" ? 120 : 200}
             onChange={event => {
@@ -150,7 +168,10 @@ export function ProjectEditor({ api, id, members, suffix }: {
       </fieldset>
     </form>}
     {project && <>
-      {project.archived_at && <ProjectJobHistory api={api} projectId={project.id} onDenied={showFailure} />}
+      {step === "input" && <ProductEditor api={api} project={project} form={form}
+        setForm={next => { setForm(next); setError(null); setNotice(""); }}
+        disabled={busy || !!dirty || !!conflict} run={run}
+        saved={p => { read(p); setNotice("商品资料已保存"); }} />}
       <div className="account-columns project-secondary">
         <div>
           <h3>未决任务 · {project.pending_count}</h3>
@@ -158,7 +179,7 @@ export function ProjectEditor({ api, id, members, suffix }: {
           <h3>项目成员</h3>
           <ul className="account-list">{project.members.map(m => <li key={m.id}>
             {m.display_name}
-            {(manage || project.allowed_actions.includes("project.remove_member")) && m.role === "operator" && <button className="danger" disabled={busy || dirty || !!conflict}
+            {(manage || project.allowed_actions.includes("project.remove_member")) && m.role === "operator" && <button className="danger" disabled={pending}
               onClick={() => { if (confirm("移出成员后，其未决任务将转交给负责人。")) void run(() => changeMember(m.id,true)); }}>
               <UserMinus/>移出成员</button>}
           </li>)}</ul>
@@ -172,7 +193,7 @@ export function ProjectEditor({ api, id, members, suffix }: {
               {members.filter(m => m.role === "operator" && m.status === "active" && !project.members.some(p => p.id === m.id))
                 .map(m => <option key={m.id} value={m.id}>{m.display_name} · {m.username}</option>)}
             </select>
-            <button disabled={busy || dirty || !!conflict}><UserPlus/>加入项目</button>
+            <button disabled={pending}><UserPlus/>加入项目</button>
           </form>}
         </div>
         <div>
@@ -182,7 +203,7 @@ export function ProjectEditor({ api, id, members, suffix }: {
           </li>)}</ul>
         </div>
       </div>
-      {manage && <button className="danger" disabled={busy || dirty || !!conflict} onClick={() => {
+      {manage && <button className="danger" disabled={pending} onClick={() => {
         if (confirm("确认取消项目并归入历史？")) void run(async () => {
           read((await api.projectRequest<{project:Detail}>(url + "/cancel", { expected_version:project.version })).project);
         });
