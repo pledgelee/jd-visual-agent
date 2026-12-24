@@ -86,7 +86,7 @@ def age_session(session_id, phase):
         assert cursor.rowcount == 1
 
 
-def run_acceptance(root, browser):
+def run_acceptance(root, browser, projects=False, evidence=None):
     origin = f"https://{LOOPBACK}:{local_port()}"
     env = dict(os.environ, JD_RUNTIME_MODE="server", JD_PUBLIC_ORIGIN=origin,
                JD_SETUP_CODE=secrets.token_hex(24), JD_HEALTH_TOKEN=secrets.token_hex(24),
@@ -112,8 +112,11 @@ def run_acceptance(root, browser):
 
         with service(web, env, root / "account-web.log", cwd=REPO) as process:
             await_ready(process, "Account Web", ready)
-            subprocess.run([node, REPO / "scripts/testing/account_browser_acceptance.cjs",
-                            origin, browser, sys.executable], env=env, cwd=REPO, timeout=120, check=True)
+            script = "projects_browser_acceptance.cjs" if projects else "account_browser_acceptance.cjs"
+            subprocess.run([node, REPO / "scripts/testing" / script, origin, browser, sys.executable,
+                            evidence or ""], env=env, cwd=REPO, timeout=150, check=True)
+    if projects:
+        return
     check_assignments()
     print("Built assets, server and local roots, browser account lifecycle, and assignment history passed.")
 
@@ -124,6 +127,8 @@ def main():
     mode.add_argument("--browser", type=Path, help="path to an installed Chrome or Edge executable")
     mode.add_argument("--seed-member", help=argparse.SUPPRESS)
     mode.add_argument("--age-session", nargs=2, help=argparse.SUPPRESS)
+    parser.add_argument("--projects", action="store_true")
+    parser.add_argument("--evidence", type=Path)
     args = parser.parse_args()
     root = require_fixture()
     if args.seed_member:
@@ -131,7 +136,12 @@ def main():
     elif args.age_session:
         age_session(*args.age_session)
     else:
-        run_acceptance(root, args.browser.resolve(strict=True))
+        if args.evidence:
+            args.evidence = args.evidence.resolve()
+            if args.evidence.is_relative_to(REPO):
+                parser.error("Please keep screenshots outside the repository")
+            args.evidence.mkdir(parents=True, exist_ok=True)
+        run_acceptance(root, args.browser.resolve(strict=True), args.projects, args.evidence)
 
 
 if __name__ == "__main__":

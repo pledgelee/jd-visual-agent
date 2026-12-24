@@ -24,6 +24,8 @@ from backend.event_routes import create_events_router, request_id_for
 from backend.events import ErrorCode, EventContext, SystemComponent
 from backend.media import MAX_IMAGE_BYTES, MEDIA_EXTENSIONS, inspect_image
 from backend.migrations import SchemaMismatch
+from backend.project_routes import project_error, project_router
+from backend.projects import ProjectError
 from backend.providers.base import is_simulated_provider
 from backend.providers.registry import ProviderRegistry
 from backend.permissions import (
@@ -83,16 +85,6 @@ class AuthorizationInput(BaseModel):
     max_images: int = Field(gt=0, le=1000000)
     expires_at: AwareDatetime
     scope: ExecutionScope = Field(default_factory=ExecutionScope)
-
-
-class ProjectInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    name: str = Field(min_length=1, max_length=200)
-
-
-class ProjectMemberInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    user_id: uuid.UUID
 
 
 def create_app() -> FastAPI:
@@ -229,7 +221,7 @@ def create_app() -> FastAPI:
         own_origin = public_origin or str(request.base_url).rstrip("/")
         file_health_check = not server and path == "/api/health" and not write and origin == "null"
         workbench = path.startswith(("/api/jobs", "/api/assets", "/api/models", "/api/session", "/api/projects",
-                                     "/generation")) and not path.endswith("/events")
+                                     "/api/me/tasks", "/generation")) and not path.endswith("/events")
         response = None
         if not write and origin and origin != own_origin and not file_health_check:
             response = JSONResponse({"detail": "请从工作台站点访问该接口"}, status_code=403)
@@ -347,59 +339,8 @@ def create_app() -> FastAPI:
         result.update({"allowed_actions": actions, "denial_reasons": reasons})
         return result
 
-    @app.post("/api/projects", status_code=201, dependencies=[Depends(require_schema)])
-    def create_project(payload: ProjectInput, request: Request):
-        access = enforce(request, "project.manage") if server else None
-        if not server:
-            raise HTTPException(403, "本机模式不提供正式项目")
-        try:
-            project = store.create_project(
-                store_id=str(access.store_id), created_by=str(access.user_id), name=payload.name,
-                request_id=request_id_for(request),
-            )
-        except psycopg2.errors.UniqueViolation:
-            raise HTTPException(409, "项目名称已存在") from None
-        return {"project": project, "allowed_actions": allowed_actions(access, {"project_id": project["id"]})[0]}
-
-    @app.get("/api/projects", dependencies=[Depends(require_schema)])
-    def list_projects(request: Request):
-        access = current_access(request) if server else None
-        if not server:
-            raise HTTPException(403, "本机模式不提供正式项目")
-        if not access:
-            raise HTTPException(401, "请先登录")
-        project_ids = None if access.role == "owner" else access.project_ids
-        projects = store.projects(store_id=str(access.store_id), project_ids=project_ids)
-        for project in projects:
-            actions, reasons = allowed_actions(access, {"project_id": project["id"]})
-            project.update(allowed_actions=actions, denial_reasons=reasons)
-        return {"projects": projects}
-
-    @app.post("/api/projects/{project_id}/members", status_code=201, dependencies=[Depends(require_schema)])
-    def add_project_member(project_id: uuid.UUID, payload: ProjectMemberInput, request: Request):
-        access = enforce(request, "project.manage", {"project_id": project_id}) if server else None
-        if not server:
-            raise HTTPException(403, "本机模式不提供正式项目")
-        try:
-            member = store.add_project_member(
-                store_id=str(access.store_id), project_id=str(project_id), user_id=str(payload.user_id),
-                actor_id=str(access.user_id), request_id=request_id_for(request),
-            )
-        except (ValueError, psycopg2.errors.ForeignKeyViolation):
-            raise HTTPException(404, "成员或项目不存在") from None
-        return {"member": member}
-
-    @app.delete("/api/projects/{project_id}/members/{user_id}", dependencies=[Depends(require_schema)])
-    def remove_project_member(project_id: uuid.UUID, user_id: uuid.UUID, request: Request):
-        access = enforce(request, "project.manage", {"project_id": project_id}) if server else None
-        if not server:
-            raise HTTPException(403, "本机模式不提供正式项目")
-        if not store.remove_project_member(
-                store_id=str(access.store_id), project_id=str(project_id), user_id=str(user_id),
-                actor_id=str(access.user_id), request_id=request_id_for(request),
-        ):
-            raise HTTPException(404, "成员不存在")
-        return {"removed": True}
+    app.add_exception_handler(ProjectError, project_error)
+    app.include_router(project_router(store, server, require_schema))
 
     def approved_reference_in_project(scope: ExecutionScope, project_id: uuid.UUID) -> bool:
         if scope.reference_asset_id is None:

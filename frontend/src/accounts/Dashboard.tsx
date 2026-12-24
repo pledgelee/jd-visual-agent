@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { accountError, type AccountError, type Accounts, type AccountSession, type Member, type Session } from "./api";
 import { ActionForm, confirmedPassword, displayDate, ErrorMessage, NewPasswordFields, Panel, PasswordField, value } from "./components";
 import { MemberManagement } from "./MemberManagement";
+import { ProjectWorkspace } from "../projects/ProjectWorkspace";
 import { EventsPanel, eventHref, type EventLocation } from "../events/EventsPanel";
 
 export function Dashboard({ api, identity, onSessionEnded, refreshIdentity, eventLocation }: {
@@ -26,8 +27,16 @@ export function Dashboard({ api, identity, onSessionEnded, refreshIdentity, even
 
   useEffect(() => {
     api.sessions().then(setSessions).catch((failure) => setLoadError(accountError(failure)));
-    if (isOwner) api.members().then((result) => setMembers(result.members)).catch((failure) => setLoadError(accountError(failure)));
-  }, [api, isOwner]);
+  }, [api]);
+
+  const projectOpen = window.location.hash.startsWith("#/projects/");
+  useEffect(() => {
+    let active = true;
+    if (isOwner) api.members().then((result) => {
+      if (active) setMembers(result.members);
+    }).catch((failure) => { if (active) setLoadError(accountError(failure)); });
+    return () => { active = false; };
+  }, [api, isOwner, projectOpen]);
 
   useEffect(() => {
     let refreshing = false;
@@ -101,7 +110,9 @@ export function Dashboard({ api, identity, onSessionEnded, refreshIdentity, even
         <header className="account-header">
           <h1>{identity.store.name}</h1>
           <div className="account-actions">
-            {eventLocation && <a href="#/">账号设置</a>}
+            <a href="#/tasks">我的任务</a>
+            {isOwner && <a href="#/store">店铺全部项目</a>}
+            <a href="#/settings">账号设置</a>
             <a href="/generation">生图工作台</a>
             {!eventLocation && isOwner && <a href={eventHref({ view: "audit" })}>操作审计</a>}
             {!eventLocation && isOwner && <a href={eventHref({ view: "system" })}>系统错误</a>}
@@ -112,7 +123,9 @@ export function Dashboard({ api, identity, onSessionEnded, refreshIdentity, even
         <ErrorMessage error={refreshError} />
         <ErrorMessage error={actionError} />
         {eventLocation ? <EventsPanel location={eventLocation} role={identity.user.role}
-          request={api.eventRequest} reauthenticate={api.reauthenticate} /> : <>
+          request={api.eventRequest} reauthenticate={api.reauthenticate} /> :
+          window.location.hash !== "#/settings" ?
+            <ProjectWorkspace api={api} members={members} owner={isOwner} hash={window.location.hash} /> : <>
         {transfer && (canCancel || canAccept) && (
           <Panel title="负责人移交">
             <p>{canCancel ? "等待目标成员确认负责人移交。" : "请确认是否接受负责人移交。接受后双方都需要重新登录。"}</p>

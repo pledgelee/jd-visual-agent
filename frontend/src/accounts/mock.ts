@@ -53,6 +53,9 @@ function issue(tokens: Map<string, MockUser>, user: MockUser) {
 }
 
 export const mockAccounts: Accounts = {
+  async projectRequest() {
+    throw new Error("项目需要连接服务端");
+  },
   async eventRequest() {
     throw new AccountError("日志需要连接店铺服务。");
   },

@@ -326,10 +326,10 @@ async function loadProjects(preferred) {
     value: project.id, label: project.name,
   }))], preferred);
   elements.projectSection.hidden = false;
-  const canCreate = allows(sessionPermissions, 'project.manage');
+  const canCreate = allows(sessionPermissions, 'project.create');
   elements.projectForm.hidden = !canCreate;
   elements.projectManageHint.textContent = canCreate ? '' :
-    denial(sessionPermissions, 'project.manage', '当前账号无法创建项目。');
+    denial(sessionPermissions, 'project.create', '当前账号无法创建项目。');
   elements.projectHint.textContent = projects.length ? '' :
     (canCreate ? '请创建一个项目。' : '当前账号尚未加入可访问项目。');
   elements.project.disabled = !projects.length;
@@ -551,14 +551,20 @@ function clearLegacyRetry() {
 elements.project.onchange = () => selectProject(projects.find(project => project.id === elements.project.value));
 elements.projectForm.onsubmit = async event => {
   event.preventDefault();
-  if (elements.createProject.disabled || !allows(sessionPermissions, 'project.manage')) return;
+  if (elements.createProject.disabled || !allows(sessionPermissions, 'project.create')) return;
   const name = elements.projectName.value.trim();
   if (!name) return notify('请填写项目名称。', true);
   elements.createProject.disabled = true;
+  const draft = elements.projectName.dataset;
+  if (draft.name !== name) {
+    draft.name = name;
+    draft.key = crypto.randomUUID();
+  }
   try {
     const {project} = await api('/api/projects', {
-      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name}),
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name, idempotency_key: draft.key}),
     });
+    delete draft.name;
     elements.projectName.value = '';
     await loadProjects(project.id);
     notify('项目已创建。');

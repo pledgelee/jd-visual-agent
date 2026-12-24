@@ -115,7 +115,8 @@ def require_permission(actor, action: str, resource: Any = None):
         raise PermissionDenied(403, "access_denied", "服务身份无权执行此操作", "service_identity_not_allowed")
 
     project_id = _project_id(resource)
-    project_actions = {"project.read", "job.read", "job.create", "job.cancel", "job.recover",
+    project_actions = {"project.read", "project.edit", "project.advance",
+                       "job.read", "job.create", "job.cancel", "job.recover",
                        "asset.read", "asset.download", "asset.upload", "review.submit", "delivery.download",
                        "authorization.read"}
     owner_actions = {"approval.final", "approval.adopt", "approval.budget", "approval.resolve",
@@ -129,6 +130,8 @@ def require_permission(actor, action: str, resource: Any = None):
             raise PermissionDenied(403, "project_access_denied", "当前项目不可见", "project_required")
         if actor.role != "owner" and project_id not in actor.project_ids:
             raise PermissionDenied(403, "project_access_denied", "当前项目不可见", "project_membership_required")
+    if action == "project.create" and actor.role not in ("owner", "operator"):
+        raise PermissionDenied(403, "access_denied", "当前账号无法新建项目", "role_not_allowed")
     if action == "model.read" and actor.role not in ("owner", "operator"):
         raise PermissionDenied(403, "access_denied", "当前账号无权查看模型目录", "role_not_allowed")
     return actor
@@ -144,6 +147,8 @@ def allowed_actions(actor, resource: Any = None) -> tuple[list[str], dict[str, s
     if project_id is not None and actor.role != "owner" and project_id not in actor.project_ids:
         return [], {"*": "project_membership_required"}
     actions = ["job.read", "asset.read", "asset.download", "job.recover"]
+    if resource is None and actor.role in ("owner", "operator"):
+        actions.append("project.create")
     if project_id is not None or actor.role != "owner":
         actions += ["job.create", "job.cancel", "asset.upload"]
     if actor.role == "owner":

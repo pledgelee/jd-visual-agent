@@ -95,6 +95,16 @@ def check_accounts(recovery_env):
             "username": "operator", "password": "fixture-member-password",
         })
         operator_headers = {"X-JD-Session": operator_identity["csrf_token"]}
+        draft = checked_json(operator.post("/api/projects", headers=operator_headers,
+                              json={"name": "运营草稿", "idempotency_key": str(uuid4())}), 201)["project"]
+        draft_path = f"/api/projects/{draft['id']}"
+        checked_json(operator.patch(draft_path, headers=operator_headers,
+                                    json={"category": "合成类目", "expected_version": 1}))
+        checked_json(owner.post(draft_path + "/cancel", headers=headers, json={"expected_version": 2}))
+        assert checked_json(operator.get("/api/me/tasks?view=history"))["total"] == 1
+        assert [p["id"] for p in checked_json(owner.get("/api/projects"))["projects"]] == [project["id"]]
+        checked_json(owner.delete(draft_path + "/members/" + active["id"], headers=headers))
+        assert checked_json(operator.get("/api/me/tasks?view=history"))["total"] == 0
         target_id = str(uuid4())
         review = checked_json(operator.post(f"/api/projects/{project['id']}/approvals", headers=operator_headers,
                                             json={"approval_type": "operator_review", "target_type": "asset",
