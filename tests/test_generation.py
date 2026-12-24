@@ -1,6 +1,8 @@
 import base64
+from contextlib import nullcontext
 from io import BytesIO
 from pathlib import Path
+import os
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -36,6 +38,27 @@ class FakeStore:
     def update_job(self, job_id, status, **fields):
         self.status = status
         self.record.update(fields)
+
+    def prepare_job_submission(self, job_id, worker_id):
+        pass
+
+    def begin_job_dispatch(self, job_id, worker_id):
+        return "test-dispatch"
+
+    def dispatch_handoff(self, job_id, worker_id, dispatch_id):
+        return nullcontext(lambda: None)
+
+    def begin_job_poll(self, job_id, worker_id, remote_id):
+        return "test-poll"
+
+    def record_submission_receipt(self, job_id, dispatch_id, status, remote_id, usage):
+        self.record.update(remote_id=remote_id, usage=usage, remote_pollable=status == "pending" and bool(remote_id))
+
+    def record_poll_receipt(self, job_id, attempt_id, status, usage):
+        self.record.update(usage=usage)
+
+    def reconcile_asset_intent(self):
+        pass
 
     def asset(self, asset_id):
         return self.saved.get(asset_id)
@@ -95,12 +118,35 @@ class GenerationRecoveryTests(unittest.TestCase):
         self.assertEqual(len(self.store.saved), 1)
         self.assertFalse(self.worker.run_once())
 
+    def test_cache_write_failure_preserves_original_request_number_and_usage(self):
+        self.provider.result.usage = {"credits": 4}
+        # A directory at the final cache path makes the atomic file replacement fail.
+        self.worker.response_path(self.store.record["id"]).mkdir()
+        self.worker.run_once()
+        self.assertEqual(self.store.status, "save_failed")
+        self.assertEqual(self.store.record["remote_id"], "request-1")
+        self.assertEqual(self.store.record["usage"], {"credits": 4})
+        self.assertFalse(self.worker.run_once())
+        self.assertEqual(self.provider.calls, 1)
+
     def test_interrupted_submission_stays_uncertain_without_automatic_retry(self):
         self.provider.error = ProviderError("request interrupted", uncertain=True)
         self.worker.run_once()
         self.assertEqual(self.store.status, "uncertain")
         self.assertFalse(self.worker.run_once())
         self.assertEqual(self.provider.calls, 1)
+
+    def test_recovery_with_missing_cache_cannot_become_a_new_submission(self):
+        self.store.record["recover_only"] = True
+        self.worker.run_once()
+        self.assertEqual(self.store.status, "uncertain")
+        self.assertEqual(self.provider.calls, 0)
+
+    def test_server_worker_never_submits_an_unapproved_legacy_queue_item(self):
+        with patch.dict(os.environ, {"JD_RUNTIME_MODE": "server"}):
+            self.assertTrue(self.worker.run_once())
+        self.assertEqual(self.store.status, "failed")
+        self.assertEqual(self.provider.calls, 0)
 
     def test_async_adapter_polls_remote_job_instead_of_resubmitting(self):
         completed = self.provider.result

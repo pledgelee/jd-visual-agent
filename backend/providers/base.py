@@ -47,3 +47,8 @@ class GenerationProvider(Protocol):
     def submit(self, request: GenerationRequest, reference: tuple[bytes, str] | None = None) -> ProviderResult: ...
 
     def poll(self, remote_id: str) -> ProviderResult: ...
+
+
+def is_simulated_provider(provider: GenerationProvider | None) -> bool:
+    """Use adapter code, never request or provider configuration, to identify a local simulation."""
+    return getattr(provider, "simulation_only", False) is True

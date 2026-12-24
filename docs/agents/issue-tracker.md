@@ -2,7 +2,7 @@
 
 GitHub repository `pledgelee/jd-visual-agent` · [Issues](https://github.com/pledgelee/jd-visual-agent/issues)
 
-Use `gh` for issue operations. Use `--repo pledgelee/jd-visual-agent` when the current directory does not identify this repository. The V1 specification is maintained in [the approved development document](../京东新品视觉智能体-V1开发功能文档.md#tasks). GitHub tracks delivery, dependencies, discussion and closure. The [V1 issue index](../engineering/issues.md) maps each T-number to its GitHub issue. Resolve the actual issue before editing it. The initial V1 set uses the approved document section as its Parent. For future GitHub spec issues use the native parent procedure below.
+Use `gh` for issue operations. Use `--repo pledgelee/jd-visual-agent` when the current directory does not identify this repository. The V1 specification is maintained in [the approved development document](../PRD.md#tasks). GitHub tracks delivery, dependencies, discussion and closure. The [V1 issue index](../engineering/issues.md) maps each T-number to its GitHub issue. Resolve the actual issue before editing it. The initial V1 set uses the approved document section as its Parent. For future GitHub spec issues use the native parent procedure below.
 
 ## Conventions
 

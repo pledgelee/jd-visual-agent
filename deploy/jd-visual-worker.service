@@ -1,0 +1,26 @@
+[Unit]
+Description=JD Visual generation Worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=jd-visual
+Group=jd-visual
+WorkingDirectory=/srv/jd-visual/current
+EnvironmentFile=/etc/jd-visual/runtime.env
+Environment=PYTHONUNBUFFERED=1
+StateDirectory=jd-visual
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/srv/jd-visual/current/.venv/bin/python -m backend.worker
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=45min
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

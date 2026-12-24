@@ -8,7 +8,11 @@ from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 DOCS = ROOT / "docs"
-SPEC = DOCS / "京东新品视觉智能体-V1开发功能文档.md"
+SPEC = DOCS / "PRD.md"
+API = DOCS / "API.md"
+DECISIONS = DOCS / "DECISIONS.md"
+LEGACY = DOCS / "京东新品视觉智能体-V1开发功能文档.md"
+READER = LEGACY.with_suffix(".html")
 MAP = DOCS / "京东新品视觉智能体-V1开发功能思维导图.html"
 ISSUES = DOCS / "engineering/issues.md"
 
@@ -30,6 +34,7 @@ class PageLinks(HTMLParser):
 
 def verify_links():
     files = [ROOT / name for name in ("README.md", "AGENTS.md", "GLOSSARY.md")]
+    files.extend((ROOT / "scripts/testing").glob("*.md"))
     files.extend(DOCS.rglob("*.md"))
     files.extend(DOCS.rglob("*.html"))
     targets, links = {}, {}
@@ -55,17 +60,22 @@ def verify_links():
             assert target.is_relative_to(ROOT) and target.exists(), (path, url)
             if parsed.fragment:
                 assert unquote(parsed.fragment) in targets[target], (path, url)
-    return targets[SPEC.with_suffix(".html")]
+    return targets
 
 
-def verify_scope(reader_ids):
+def verify_scope(targets):
     spec = SPEC.read_text(encoding="utf-8")
     numbers = {f"{i:02}" for i in range(1, 33)}
     for marker in ("F", "T"):
         ids = re.findall(rf"^#{{3,4}} {marker}-(\d{{2}}) ", spec, re.M)
         assert len(ids) == len(numbers) and set(ids) == numbers, marker
-    cases = set(re.findall(r"^\| (AC-\d\d) \|", spec, re.M))
+    cases = set(re.findall(r'^\| <a id="ac-\d\d"></a>(AC-\d\d) \|', spec, re.M))
     assert cases == {f"AC-{i:02}" for i in range(1, 45)}
+    assert {key.lower() for key in cases} <= targets[SPEC]
+    api_rows = re.findall(r'^\| <a id="api-(\d\d)"></a>T-(\d\d) \|', API.read_text(encoding="utf-8"), re.M)
+    assert len(api_rows) == len(numbers) and set(api_rows) == {(n, n) for n in numbers}
+    decision_ids = {f"d-{i:02}" for i in range(1, 11)}
+    assert decision_ids <= targets[DECISIONS] and decision_ids <= targets[READER]
     html = MAP.read_text(encoding="utf-8")
     features = json.loads(re.search(r"^const features=(.*);$", html, re.M)[1])
     topics = json.loads(re.search(r"^const topics=(.*);$", html, re.M)[1])
@@ -86,9 +96,10 @@ def verify_scope(reader_ids):
         entry = features["F-" + n]
         assert entry["task"] == "T-" + n, n
         assert checks <= set(re.findall(r"AC-\d\d", " ".join(entry["paragraphs"]))), n
-        assert {f"t-{n}", f"f-{n}", f"api-{n}"} <= reader_ids, n
+        assert {f"t-{n}", f"f-{n}", f"api-{n}"} <= targets[READER], n
+        assert {f"t-{n}", f"f-{n}"} <= targets[SPEC], n
     assert covered == cases, cases - covered
-    assert {key.lower() for key in cases} <= reader_ids
+    assert {key.lower() for key in cases} <= targets[READER]
     index = ISSUES.read_text(encoding="utf-8")
     pairs = re.findall(r"^\| M\d \| \[#(\d+)\]\([^)]+\) \| \[T-(\d\d) ", index, re.M)
     assert len(pairs) == len({issue for issue, _ in pairs}) == len(numbers)
@@ -97,5 +108,22 @@ def verify_scope(reader_ids):
     print(f"OK: {len(features)} tasks, {step_count} steps, {len(cases)} acceptance cases, {len(pairs)} GitHub issues.")
 
 
+def verify_issue_links(targets):
+    legacy = LEGACY.read_text(encoding="utf-8")
+    expected = {
+        "acceptance": "PRD.md",
+        "contracts": "API.md",
+        "decisions": "DECISIONS.md",
+        **{f"{kind}-{number:02}": "PRD.md" for kind in ("f", "t") for number in range(1, 33)},
+    }
+    for anchor, filename in expected.items():
+        assert anchor in targets[LEGACY], anchor
+        assert re.search(rf'<a id="{anchor}"></a>\[[^\]]+\]\({re.escape(filename)}#{anchor}\)', legacy), anchor
+    assert len(expected) == 67
+    print(f"OK: {len(expected)} legacy GitHub issue anchors.")
+
+
 if __name__ == "__main__":
-    verify_scope(verify_links())
+    targets = verify_links()
+    verify_scope(targets)
+    verify_issue_links(targets)
