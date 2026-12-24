@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 from hashlib import sha256
+import logging
 import os
 import uuid
 
@@ -17,6 +18,10 @@ from backend.events import (
 from backend.migrations import SchemaMismatch, check_schema
 from backend.permissions import matches_execution_scope, reference_in_project
 from backend.settings import generation_storage
+
+
+logger = logging.getLogger("jdvisual.store")
+EXPIRED_DENIAL_BATCH_SIZE = 4
 
 
 class StorageUnavailable(RuntimeError):
@@ -508,20 +513,20 @@ class Store:
                   AND remote_id IS NULL AND dispatch_receipt_status IS NULL FOR UPDATE
             """, (job_id, worker_id))
             if cursor.fetchone():
-                self._settle_dispatch_denials(connection, cursor, [job_id])
+                self._settle_dispatch_denial(connection, cursor, job_id)
 
-    def _settle_dispatch_denials(self, connection, cursor, job_ids):
+    def _settle_dispatch_denial(self, connection, cursor, job_id):
         cursor.execute("""
-            SELECT job.id, attempt.denial_code, attempt.denied_authorization_id, attempt.denied_image_count
+            SELECT attempt.denial_code, attempt.denied_authorization_id, attempt.denied_image_count
             FROM generation_jobs AS job
             JOIN generation_provider_attempts AS attempt ON attempt.id=job.dispatch_id AND attempt.job_id=job.id
-            WHERE job.id=ANY(%s) AND job.remote_id IS NULL AND job.dispatch_receipt_status IS NULL
+            WHERE job.id=%s AND job.remote_id IS NULL AND job.dispatch_receipt_status IS NULL
               AND attempt.denial_code IS NOT NULL
-            ORDER BY attempt.denied_authorization_id, job.id
-        """, (job_ids,))
-        for row in cursor.fetchall():
+        """, (job_id,))
+        row = cursor.fetchone()
+        if row:
             reservation = (row["denied_authorization_id"], row["denied_image_count"])
-            self._finish_submission_denial(connection, cursor, row["id"], ErrorCode(row["denial_code"]), reservation)
+            self._finish_submission_denial(connection, cursor, job_id, ErrorCode(row["denial_code"]), reservation)
 
     def _finish_submission_denial(self, connection, cursor, job_id, error_code, reservation):
         authorization_id, count = reservation or (None, None)
@@ -550,21 +555,66 @@ class Store:
                 object_id=uuid.UUID(job_id), outcome=AuditOutcome.DENIED, error_code=error_code,
             )
 
+    def _retry_expired_denials(self):
+        skipped = []
+        for _ in range(EXPIRED_DENIAL_BATCH_SIZE):
+            with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+                cursor.execute("""
+                    SELECT job.id, job.event_request_id, attempt.id AS attempt_id
+                    FROM generation_jobs AS job
+                    JOIN generation_provider_attempts AS attempt ON attempt.id=job.dispatch_id AND attempt.job_id=job.id
+                    WHERE job.status='running' AND (job.lease_until IS NULL OR job.lease_until <= now())
+                      AND job.remote_id IS NULL AND job.dispatch_receipt_status IS NULL
+                      AND attempt.denial_code IS NOT NULL
+                      AND (attempt.denial_retry_at IS NULL OR attempt.denial_retry_at <= now())
+                      AND NOT (job.id=ANY(%s))
+                    ORDER BY COALESCE(attempt.denial_retry_at, job.lease_until, '-infinity'), job.id
+                    LIMIT 1 FOR UPDATE OF job SKIP LOCKED
+                """, (skipped,))
+                job = cursor.fetchone()
+                if job is None:
+                    return
+                cursor.execute("SELECT pg_try_advisory_xact_lock(18001832, hashtext(%s)) AS locked", (job["id"],))
+                if not cursor.fetchone()["locked"]:
+                    skipped.append(job["id"])
+                    continue
+
+                cursor.execute("SET LOCAL lock_timeout = '500ms'")
+                cursor.execute("SET LOCAL statement_timeout = '2s'")
+                cursor.execute("SAVEPOINT settle_denial")
+                try:
+                    self._settle_dispatch_denial(connection, cursor, job["id"])
+                    cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
+                except psycopg2.Error as error:
+                    # Roll back quota, status and events together, keeping the job lock
+                    # and dispatch fence while scheduling this job's next attempt.
+                    cursor.execute("ROLLBACK TO SAVEPOINT settle_denial")
+                    cursor.execute("""
+                        UPDATE generation_provider_attempts SET denial_retry_at=clock_timestamp()+interval '30 seconds'
+                        WHERE id=%s
+                    """, (job["attempt_id"],))
+                    logger.error("Quota denial settlement deferred job_id=%s request_id=%s sqlstate=%s",
+                                 job["id"], job["event_request_id"], error.pgcode)
+
     def claim(self, worker_id: str) -> dict | None:
+        self._retry_expired_denials()
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute("""
                 WITH expired AS MATERIALIZED (
-                    SELECT id FROM generation_jobs
-                    WHERE status='running' AND (lease_until IS NULL OR lease_until <= now())
-                    FOR UPDATE SKIP LOCKED
+                    SELECT job.id FROM generation_jobs AS job
+                    WHERE job.status='running' AND (job.lease_until IS NULL OR job.lease_until <= now())
+                      AND NOT EXISTS (
+                          SELECT 1 FROM generation_provider_attempts AS attempt
+                          WHERE attempt.id=job.dispatch_id AND attempt.denial_code IS NOT NULL
+                      )
+                    FOR UPDATE OF job SKIP LOCKED
                 )
                 SELECT id FROM expired WHERE pg_try_advisory_xact_lock(18001832, hashtext(id))
             """)
             expired_ids = [row["id"] for row in cursor.fetchall()]
             if expired_ids:
-                # Read committed denial evidence only after acquiring the dispatch fence.
-                self._settle_dispatch_denials(connection, cursor, expired_ids)
-                # 已发出的同步付费调用发生中断时，绝不自动重新提交。
+                # Recheck after acquiring the fence so newly committed denials stay
+                # eligible for settlement, including those waiting for their next retry.
                 cursor.execute("""
                     UPDATE generation_jobs
                     SET status=CASE WHEN remote_pollable AND NOT recover_only THEN 'waiting' ELSE 'uncertain' END,
@@ -572,6 +622,10 @@ class Store:
                                    THEN '执行进程中断，请核对供应商使用记录；已有响应可恢复保存' END,
                         updated_at=now(), claimed_by=NULL, lease_until=NULL
                     WHERE id=ANY(%s) AND status='running'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM generation_provider_attempts AS attempt
+                          WHERE attempt.id=generation_jobs.dispatch_id AND attempt.denial_code IS NOT NULL
+                      )
                     RETURNING id, event_request_id, status
                 """, (expired_ids,))
                 for expired in cursor.fetchall():

@@ -188,11 +188,12 @@ def check_provider_receipts():
     store.deny_job_submission(denied_id, worker, reservation=None)
     assert store.job(denied_id)["status"] == "failed"
     with store.database() as connection, connection.cursor() as cursor:
+        cursor.execute("UPDATE generation_provider_attempts SET denial_retry_at=now() WHERE id=%s", (dispatch_id,))
         cursor.execute("""
-            SELECT denial_code, denied_authorization_id, denied_image_count, handed_off_at
+            SELECT denial_code, denied_authorization_id, denied_image_count, handed_off_at, denial_retry_at=now()
             FROM generation_provider_attempts WHERE id=%s
         """, (dispatch_id,))
-        assert cursor.fetchone() == ("authorization_invalid", None, None, None)
+        assert cursor.fetchone() == ("authorization_invalid", None, None, None, True)
 
 
 def check_asset_intent(private):

@@ -1,6 +1,7 @@
 """T-03 permission and execution authorization seams."""
 
 from datetime import datetime, timedelta, timezone
+import json
 import os
 from pathlib import Path
 import secrets
@@ -684,13 +685,18 @@ class PermissionApiTests(unittest.TestCase):
             cursor.execute("UPDATE generation_jobs SET lease_until=now()-interval '1 second' WHERE id=%s", (job_id,))
 
         replacement = Worker(Store(), worker.registry, worker.data_dir)
-        with self.assertRaises(psycopg2.errors.RaiseException):
-            replacement.run_once()
+        with self.assertLogs("jdvisual.store", level="ERROR") as diagnostics:
+            self.assertFalse(replacement.run_once())
+        self.assertIn(filters["request_id"], diagnostics.output[0])
         self.assertEqual(self.store.job(job_id)["status"], "running")
         with self.store.database() as connection, connection.cursor() as cursor:
             cursor.execute("DROP TRIGGER fail_quota_release ON audit_events")
             cursor.execute("UPDATE generation_jobs SET request=request || %s WHERE id=%s",
                            (Json({"count": 2}), job_id))
+            cursor.execute("""
+                UPDATE generation_provider_attempts SET denial_retry_at=clock_timestamp()-interval '1 second'
+                WHERE job_id=%s
+            """, (job_id,))
         for _ in range(2):
             self.assertFalse(replacement.run_once())
         final_job = self.store.job(job_id)
@@ -746,6 +752,105 @@ class PermissionApiTests(unittest.TestCase):
                 audits = owner.get("/api/audit-events", params=filters).json()["items"]
                 self.assertEqual([row["action"] for row in audits], ["quota_consumed"])
         self.assertFalse(provider.log.exists())
+
+    def test_expired_denial_audit_fault_does_not_block_healthy_worker_jobs(self):
+        worker, provider = self.generation()
+        owner = self.new_owner_client()
+        jobs = {}
+        for label in ("A", "C"):
+            project = self.project(label)
+            authorization = self.grant(project)
+            created = owner.post("/api/jobs", json=self.job_input(
+                project, authorization, idempotency_key=str(uuid4()),
+            ))
+            self.assertEqual(created.status_code, 202, created.text)
+            jobs[created.json()["job"]["id"]] = (project, authorization, created.headers["X-Request-ID"])
+        job_a, job_c = jobs
+        _, grant_a, request_a = jobs[job_a]
+        _, grant_c, request_c = jobs[job_c]
+        begin_dispatch = self.store.begin_job_dispatch
+
+        def revoke_after_intent(job_id, worker_id):
+            dispatch_id = begin_dispatch(job_id, worker_id)
+            project, authorization, _ = jobs[job_id]
+            response = owner.post(f"/api/projects/{project}/authorizations/{authorization}/revoke")
+            self.assertEqual(response.status_code, 200, response.text)
+            return dispatch_id
+
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("""
+                CREATE FUNCTION fail_release() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'synthetic private audit fault'; END $$;
+                CREATE TRIGGER fail_release BEFORE INSERT ON audit_events
+                FOR EACH ROW WHEN (NEW.action='quota_released') EXECUTE FUNCTION fail_release();
+            """)
+        with patch.object(self.store, "begin_job_dispatch", side_effect=revoke_after_intent):
+            for _ in jobs:
+                with self.assertRaises(psycopg2.errors.RaiseException):
+                    worker.run_once()
+        self.assertFalse(provider.log.exists())
+
+        project_b = self.project("B")
+        grant_b = self.grant(project_b)
+        created = owner.post("/api/jobs", json=self.job_input(project_b, grant_b, idempotency_key=str(uuid4())))
+        self.assertEqual(created.status_code, 202, created.text)
+        job_b = created.json()["job"]["id"]
+        request_b = created.headers["X-Request-ID"]
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("""
+                DROP TRIGGER fail_release ON audit_events;
+                CREATE CONSTRAINT TRIGGER fail_release AFTER INSERT ON audit_events
+                DEFERRABLE INITIALLY DEFERRED
+                FOR EACH ROW WHEN (NEW.action='quota_released' AND NEW.request_id=%s::uuid)
+                EXECUTE FUNCTION fail_release();
+                UPDATE generation_jobs SET lease_until=now()-interval '2 seconds' WHERE id=%s;
+                UPDATE generation_jobs SET lease_until=now()-interval '1 second' WHERE id=%s;
+            """, (request_a, job_a, job_c))
+
+        with self.assertLogs("jdvisual.store", level="ERROR") as diagnostics:
+            self.assertTrue(Worker(Store(), worker.registry, worker.data_dir).run_once())
+            self.assertFalse(Worker(Store(), worker.registry, worker.data_dir).run_once())
+        self.assertEqual(len(diagnostics.output), 1)
+        self.assertIn(request_a, diagnostics.output[0])
+        self.assertIn(job_a, diagnostics.output[0])
+        self.assertNotIn("synthetic private audit fault", diagnostics.output[0])
+
+        def audit_actions(request_id):
+            result = owner.get("/api/audit-events", params={"request_id": request_id})
+            self.assertEqual(result.status_code, 200, result.text)
+            return [row["action"] for row in result.json()["items"]]
+
+        for job_id, expected in ((job_a, "running"), (job_b, "succeeded"), (job_c, "failed")):
+            response = owner.get(f"/api/jobs/{job_id}")
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["status"], expected)
+        self.assertTrue(self.store.job(job_a)["authorization_consumed"])
+        self.assertEqual(audit_actions(request_a), ["quota_consumed"])
+        self.assertEqual(audit_actions(request_b), ["quota_consumed"])
+        settled = ["authorization_denied", "quota_released", "quota_consumed"]
+        self.assertEqual(audit_actions(request_c), settled)
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT used_calls, used_images FROM execution_authorizations WHERE id=%s", (grant_a,))
+            self.assertEqual(cursor.fetchone(), (1, 1))
+            cursor.execute("SELECT used_calls, used_images FROM execution_authorizations WHERE id=%s", (grant_c,))
+            self.assertEqual(cursor.fetchone(), (0, 0))
+            cursor.execute("DROP TRIGGER fail_release ON audit_events")
+            cursor.execute("""
+                UPDATE generation_provider_attempts SET denial_retry_at=clock_timestamp()-interval '1 second'
+                WHERE job_id=%s
+            """, (job_a,))
+        replacement = Worker(Store(), worker.registry, worker.data_dir)
+        for _ in range(2):
+            self.assertFalse(replacement.run_once())
+        self.assertEqual(self.store.job(job_a)["status"], "failed")
+        self.assertFalse(self.store.job(job_a)["authorization_consumed"])
+        self.assertEqual(audit_actions(request_a), settled)
+        self.assertEqual(audit_actions(request_c), settled)
+        with self.store.database() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT used_calls, used_images FROM execution_authorizations WHERE id=%s", (grant_a,))
+            self.assertEqual(cursor.fetchone(), (0, 0))
+        provider_events = [json.loads(line) for line in provider.log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([entry["operation"] for entry in provider_events], ["submit"])
 
     def test_worker_releases_quota_when_reference_storage_fails_before_handoff(self):
         worker, provider = self.generation()
