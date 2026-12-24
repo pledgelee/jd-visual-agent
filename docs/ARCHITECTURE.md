@@ -14,6 +14,8 @@
 | 数据与文件 | [Store](../backend/store.py)访问 PostgreSQL 和 MinIO。[本机启动器](../ops/start_generation.py)通过受限隧道注入连接配置。 |
 | 供应商 | [协议适配器目录](../backend/providers/)隔离模型发现和调用。现有图片调用和保存恢复见[生图工作台接入](engineering/model-integration.md)。 |
 
+Web 通过 `ProviderRegistry` 按服务商缓存目录。每个进程为每个服务单独计时和加锁，120 秒内复用目录，重叠刷新只请求一次。最近成功时间和错误保留至该 Web 进程退出。刷新只查询目录或读取手工配置。Worker 从 PostgreSQL 的生效版本记录重建任务原适配器，轮询与缓存恢复不查询最新目录。变更配置与授权范围见[模型接入](engineering/model-integration.md)。
+
 实施和验收状态见[项目进度](PROGRESS.md#current)。
 
 <a id="architecture"></a>

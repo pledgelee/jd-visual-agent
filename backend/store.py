@@ -18,6 +18,7 @@ from backend.events import (
 from backend.migrations import SchemaMismatch, check_schema
 from backend.permissions import matches_execution_scope, reference_in_project
 from backend.projects import ProjectError
+from backend.providers.versions import terms_allow_submission
 from backend.settings import generation_storage
 
 
@@ -123,12 +124,12 @@ class Store:
             cursor.execute("""
                 INSERT INTO generation_jobs(id, project_id, project_id_uuid, authorization_id, requested_by,
                                             status, request, idempotency_key, fingerprint,
-                                            output_storage, event_request_id)
-                VALUES (%s, %s, %s, %s, %s, 'queued', %s, %s, %s, %s, %s)
+                                            output_storage, event_request_id, provider_version_id)
+                VALUES (%s, %s, %s, %s, %s, 'queued', %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (idempotency_key) DO NOTHING RETURNING *
             """, (job_id, payload["project_id"], payload.get("project_id_uuid"), payload.get("authorization_id"),
                   payload.get("requested_by"), Json(payload), idempotency_key, fingerprint,
-                  generation_storage(), str(request_id or uuid.uuid4())))
+                  generation_storage(), str(request_id or uuid.uuid4()), payload.get("provider_version_id")))
             created = cursor.fetchone()
             if created:
                 self._append_generation_event(connection, created, JobPhase.CREATED)
@@ -201,13 +202,14 @@ class Store:
             cursor.execute("""
                 INSERT INTO execution_authorizations(
                     store_id, project_id, provider_id, model, modality, operation, size, quality,
-                    scope, max_calls, max_images, expires_at, approved_by
-                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    scope, max_calls, max_images, expires_at, approved_by, provider_version_id
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                 RETURNING id, project_id, provider_id, model, modality, operation, size, quality,
                           max_calls, max_images, used_calls, used_images, status, expires_at
             """, (store_id, project_id, values["provider_id"], values["model"], values["modality"],
                   values["operation"], values["size"], values["quality"], Json(values.get("scope") or {}),
-                  values["max_calls"], values["max_images"], values["expires_at"], approved_by))
+                  values["max_calls"], values["max_images"], values["expires_at"], approved_by,
+                  values.get("provider_version_id")))
             authorization = dict(cursor.fetchone())
             append_audit_event(
                 connection, EventContext(request_id or uuid.uuid4(), store_id=uuid.UUID(store_id),
@@ -222,7 +224,16 @@ class Store:
             cursor.execute("""
                 SELECT a.id, p.id AS project_id, a.provider_id, a.model, a.modality, a.operation,
                        a.size, a.quality, a.max_calls, a.max_images, a.used_calls, a.used_images,
-                       a.expires_at, a.status, a.scope
+                       a.expires_at, a.scope,
+                       CASE WHEN a.status='approved' AND NOT EXISTS (
+                           SELECT 1 FROM provider_config_versions v WHERE v.id=a.provider_version_id
+                             AND v.store_id=a.store_id AND v.provider_id=a.provider_id
+                             AND NOT EXISTS (
+                                 SELECT 1 FROM provider_config_versions newer
+                                  WHERE newer.store_id=v.store_id AND newer.provider_id=v.provider_id
+                                    AND newer.version>v.version
+                             )
+                       ) THEN 'invalid' ELSE a.status END AS status
                 FROM projects p
                 LEFT JOIN execution_authorizations a ON a.store_id=p.store_id AND a.project_id=p.id
                 WHERE p.store_id=%s AND p.id=%s
@@ -336,6 +347,8 @@ class Store:
             refusal = self._dispatch_authorization_refusal(cursor, job)
             if refusal:
                 return False, refusal
+            if job["request"].get("provider_version_id") and not terms_allow_submission(cursor, job["request"]):
+                return False, "authorization_invalid"
             if job["authorization_consumed"]:
                 return True, None
             count = job["request"]["count"]
@@ -367,7 +380,8 @@ class Store:
         if (not authorization or authorization["status"] != "approved"
                 or authorization["revoked_at"] is not None or not authorization["current"]):
             return "authorization_invalid"
-        if not matches_execution_scope(authorization, job["project_id_uuid"], job["request"]):
+        if (authorization["provider_version_id"] != job["request"].get("provider_version_id")
+                or not matches_execution_scope(authorization, job["project_id_uuid"], job["request"])):
             return "authorization_scope_mismatch"
         return None
 
@@ -704,6 +718,9 @@ class Store:
                     refusal = self._dispatch_authorization_refusal(cursor, row)
                     if refusal:
                         raise AuthorizationDenied(refusal)
+                    if (evidence_writer is not None and row["request"].get("provider_version_id")
+                            and not terms_allow_submission(evidence_writer, row["request"])):
+                        raise AuthorizationDenied("authorization_invalid")
                 reference_id = row["request"].get("reference_asset_id")
                 if row["project_id_uuid"] and reference_id:
                     cursor.execute("SELECT project_id_uuid FROM generation_assets WHERE id=%s", (reference_id,))

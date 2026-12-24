@@ -199,12 +199,35 @@ async function scenario(browser) {
   await login(operator, "operator", operatorPassword, "operator");
 
   await openWorkbench(owner);
+  assert.deepEqual(await field(owner, "媒体类型").locator("option").allTextContents(), ["图片"]);
+  assert.match(await owner.locator("#modelHint").textContent(), /已验证/);
+  assert.match(await owner.locator("#modelHint").textContent(), /价目未知/);
+  assert.match(await owner.locator("#modelHint").textContent(), /条款已核验/);
+  await field(owner, "模型").selectOption("same-id");
+  assert.match(await owner.locator("#modelHint").textContent(), /配置组合待验证/);
+  assert.equal(await field(owner, "质量").inputValue(), "medium");
+  assert.equal(await field(owner, "张数").locator("option").count(), 1);
+  await field(owner, "服务商").selectOption("qa-simulated");
+  await field(owner, "模型").selectOption("same-id");
+  assert.equal(await field(owner, "质量").inputValue(), "low");
+  const refreshed = await mutation(owner, "/api/providers/qa-simulated/refresh-models",
+    () => button(owner, "刷新目录").click(), 200);
+  assert.equal((await refreshed.json()).providers.length, 1);
+  await owner.locator("#refreshModels:enabled").waitFor();
+  assert.equal(await field(owner, "模型").inputValue(), "same-id");
+  await field(owner, "服务商").selectOption("qa-authorized");
+  await field(owner, "模型").selectOption("qa-authorized-model");
+  await field(owner, "质量").selectOption("low");
+  await capture(owner, "provider-capabilities");
+  console.log("T-22 Edge: scoped refresh, same ID in two services, terms, unknown price and parameter limits.");
   assert.deepEqual(await readProjectOptions(owner), ["请选择项目"]);
   const joined = await createProject(owner, "已加入项目");
   const other = await createProject(owner, "负责人专用项目");
   const { authorization: otherGrant, sent: otherApproval } = await grant(owner, other, 1, 1);
   assert.deepEqual((await readProjectOptions(owner)).sort(), ["已加入项目", "负责人专用项目", "请选择项目"].sort());
   await openWorkbench(operator);
+  assert.equal(await button(operator, "刷新目录").count(), 0);
+  await direct(operator, "POST", "/api/providers/qa-authorized/refresh-models", 403);
   await operator.getByText("请创建一个项目。").waitFor();
   assert.deepEqual(await readProjectOptions(operator), ["请选择项目"]);
   assert.equal(await operator.getByRole("link", { name: "项目时间线", exact: true }).count(), 0);

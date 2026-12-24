@@ -5,6 +5,7 @@ BEGIN;
 GRANT USAGE ON SEQUENCE public.event_ids TO jd_visual_runtime, jd_visual_recovery;
 
 GRANT SELECT ON public.migration_history TO jd_visual_runtime;
+GRANT SELECT, INSERT ON public.provider_config_versions TO jd_visual_runtime;
 GRANT SELECT, INSERT, UPDATE ON public.generation_jobs TO jd_visual_runtime;
 GRANT SELECT (id, job_id, kind, receipt_status, attempt_no, handed_off_at,
               denial_code, denied_authorization_id, denied_image_count, denial_retry_at),

@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 import hashlib
 import json
 import logging
@@ -28,6 +29,7 @@ from backend.project_routes import project_error, project_router
 from backend.projects import ProjectError
 from backend.providers.base import is_simulated_provider
 from backend.providers.registry import ProviderRegistry
+from backend.providers.versions import effective_version
 from backend.permissions import (
     MAX_GENERATION_COUNT, ExecutionScope, PermissionDenied, allowed_actions, reference_in_project, require_permission,
 )
@@ -56,7 +58,9 @@ class JobInput(BaseModel):
     prompt: str = Field(min_length=1, max_length=12000)
     size: str = Field(default="1024x1024", max_length=50)
     quality: str = Field(default="low", max_length=50)
-    count: int = Field(default=1, ge=1, le=MAX_GENERATION_COUNT)
+    count: int = Field(default=1, strict=True, ge=1, le=MAX_GENERATION_COUNT)
+    duration: int | None = Field(default=None, strict=True, gt=0)
+    frame_rate: int | None = Field(default=None, strict=True, gt=0)
     reference_asset_id: uuid.UUID | None = None
     authorization_id: uuid.UUID | None = None
     idempotency_key: uuid.UUID
@@ -220,7 +224,7 @@ def create_app() -> FastAPI:
         origin = request.headers.get("origin")
         own_origin = public_origin or str(request.base_url).rstrip("/")
         file_health_check = not server and path == "/api/health" and not write and origin == "null"
-        workbench = path.startswith(("/api/jobs", "/api/assets", "/api/models", "/api/session", "/api/projects",
+        workbench = path.startswith(("/api/jobs", "/api/assets", "/api/models", "/api/providers/", "/api/session", "/api/projects",
                                      "/api/me/tasks", "/generation")) and not path.endswith("/events")
         response = None
         if not write and origin and origin != own_origin and not file_health_check:
@@ -276,7 +280,8 @@ def create_app() -> FastAPI:
                 access and job["project_id_uuid"] and job["requested_by"]
                 and uuid.UUID(str(job["project_id_uuid"])) in access.project_ids
             ) else None,
-            "request": {key: value for key, value in job["request"].items() if key not in ("provider_base_url", "adapter")},
+            "request": {key: value for key, value in job["request"].items()
+                        if key in JobInput.model_fields or key == "provider_version"},
             "remote_id": job["remote_id"], "usage": job["usage"], "error": job["error"],
             "created_at": job["created_at"], "updated_at": job["updated_at"],
             "assets": [public_asset(asset, access) for asset in store.assets(job["id"])],
@@ -331,13 +336,62 @@ def create_app() -> FastAPI:
         result.update({"allowed_actions": actions, "denial_reasons": reasons})
         return result
 
-    @app.get("/api/models")
-    def models(request: Request, refresh: bool = False):
-        access = enforce(request, "model.read") if server else None
-        result = registry.catalog(refresh)
+    def version_for(request, config):
+        with store.database() as connection:
+            return effective_version(connection, config, request_id_for(request), activate=not server)
+
+    def directory(request, refresh, provider_id=None):
+        access = enforce(request, "model.read")
+        can_refresh = not server or access.role == "owner"
+        if refresh and not can_refresh:
+            raise HTTPException(403, "仅负责人可刷新模型目录")
+        if provider_id is not None and provider_id not in registry.configs:
+            raise HTTPException(404, "服务商不存在")
+        result = {"providers": [], "models": []}
+        for config in registry.configs.values():
+            if provider_id is not None and provider_id != config.id:
+                continue
+            version = version_for(request, config)
+            if not version:
+                result["providers"].append({"id": config.id, "name": config.name, "pending": True,
+                                            "error": "服务配置已变更，待负责人核对并启用"})
+                continue
+            catalog = registry.catalog(refresh, config.id)
+            provider = catalog["providers"][0]
+            provider["version"] = version["version"]
+            result["providers"].append(provider)
+            result["models"].extend(catalog["models"])
         actions, reasons = allowed_actions(access)
+        if can_refresh:
+            actions.append("provider.refresh")
+        else:
+            reasons["provider.refresh"] = "owner_required"
         result.update({"allowed_actions": actions, "denial_reasons": reasons})
         return result
+
+    @app.get("/api/models", dependencies=[Depends(require_schema)])
+    def models(request: Request, refresh: bool = False):
+        return directory(request, refresh)
+
+    @app.post("/api/providers/{provider_id}/refresh-models", dependencies=[Depends(require_schema)])
+    def refresh_models(provider_id: str, request: Request):
+        return directory(request, True, provider_id)
+
+    @app.post("/api/providers/{provider_id}/activate", dependencies=[Depends(require_schema)])
+    def activate_provider(provider_id: str, request: Request):
+        if not server:
+            raise HTTPException(403, "本机模式只使用本机配置")
+        with store.database() as connection:
+            accounts = Accounts(connection, request_id_for(request), lock=True)
+            actor = accounts.authenticate(request.cookies.get("jd_session"))
+            if not actor or actor["role"] != "owner" or not actor["recent"]:
+                raise HTTPException(403, "仅负责人重新验证密码后可启用配置")
+            config = registry.configs.get(provider_id)
+            if not config:
+                raise HTTPException(404, "服务商不存在")
+            version = effective_version(connection, config, request_id_for(request), activate=True,
+                                        actor_id=uuid.UUID(actor["id"]))
+            return {"provider_id": provider_id, "version": version["version"]}
 
     app.add_exception_handler(ProjectError, project_error)
     app.include_router(project_router(store, server, require_schema))
@@ -347,6 +401,23 @@ def create_app() -> FastAPI:
             return True
         reference = store.asset(str(scope.reference_asset_id))
         return reference is not None and reference_in_project(reference, project_id)
+
+    def checked_model(request, values, status):
+        config = registry.configs.get(values["provider_id"])
+        if not config:
+            raise HTTPException(status, "服务商未配置")
+        version = version_for(request, config)
+        if not version:
+            raise HTTPException(409, "服务配置已变更，待负责人核对并启用")
+        try:
+            model = registry.model(config.id, values["model"])
+        except ValueError as error:
+            raise HTTPException(status, str(error)) from error
+        if not model.accepts(values):
+            raise HTTPException(status, "当前模型不支持所选参数组合，请核对操作、参考图和数量")
+        if server and not is_simulated_provider(registry.providers[config.id]) and model.terms_status != "verified":
+            raise HTTPException(403, "服务条款未核验或已过期，请联系负责人")
+        return version, model
 
     @app.post("/api/projects/{project_id}/authorizations", status_code=201, dependencies=[Depends(require_schema)])
     def create_authorization(project_id: uuid.UUID, payload: AuthorizationInput, request: Request):
@@ -364,6 +435,8 @@ def create_app() -> FastAPI:
         values = payload.model_dump(mode="json")
         scope = payload.scope.model_dump(mode="json", exclude_none=True)
         values["scope"] = scope
+        version, _ = checked_model(request, {**values, "count": 1, **scope}, 422)
+        values["provider_version_id"] = version["id"]
         try:
             authorization = store.create_execution_authorization(
                 store_id=str(access.store_id), project_id=str(project_id), approved_by=str(access.user_id), values=values,
@@ -535,7 +608,7 @@ def create_app() -> FastAPI:
         access = project_access("job.create")
         if server and not simulated:
             if payload.authorization_id:
-                _, denial = store.execution_authorization(
+                authorization, denial = store.execution_authorization(
                     str(payload.authorization_id), project_id=str(project_uuid), request=data,
                 )
             else:
@@ -548,14 +621,9 @@ def create_app() -> FastAPI:
                 detail = (missing_authorization if denial == "authorization_missing"
                           else "当前调用授权无效或超出批准范围")
                 raise HTTPException(403, detail)
-        try:
-            model = registry.model(payload.provider_id, payload.model)
-        except ValueError as error:
-            raise HTTPException(400, str(error)) from error
-        if payload.modality != model.modality or payload.operation not in model.operations:
-            raise HTTPException(400, "当前模型不支持所选媒体类型或操作")
-        if payload.size not in model.sizes or payload.quality not in model.qualities:
-            raise HTTPException(400, "当前模型不支持所选尺寸或质量")
+        version, model = checked_model(request, data, 400)
+        if server and not simulated and authorization["provider_version_id"] != version["id"]:
+            raise HTTPException(403, "服务配置版本已变更，请重新批准调用授权")
         if not payload.prompt.strip():
             raise HTTPException(400, "请填写生成要求")
         if payload.operation == "edit":
@@ -568,7 +636,9 @@ def create_app() -> FastAPI:
         elif payload.reference_asset_id:
             raise HTTPException(400, "有参考图时请选择图片编辑")
         config = registry.configs[payload.provider_id]
-        stored = {**data, "provider_base_url": config.base_url, "adapter": config.adapter}
+        stored = {**data, "provider_base_url": config.base_url, "adapter": config.adapter,
+                  "provider_version_id": version["id"], "provider_version": version["version"],
+                  "model_snapshot": asdict(model)}
         if scoped_project:
             stored.update(project_id_uuid=scoped_project, requested_by=str(access.user_id))
         fingerprint = hashlib.sha256(json.dumps(stored, sort_keys=True, ensure_ascii=False).encode()).hexdigest()

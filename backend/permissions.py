@@ -18,13 +18,15 @@ class ExecutionScope(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     count: int | None = Field(default=None, strict=True, ge=1, le=MAX_GENERATION_COUNT)
+    duration: int | None = Field(default=None, strict=True, gt=0)
+    frame_rate: int | None = Field(default=None, strict=True, gt=0)
     reference_asset_id: UUID | None = None
 
-    @field_validator("count", mode="before")
+    @field_validator("count", "duration", "frame_rate", mode="before")
     @classmethod
-    def count_if_supplied(cls, value):
+    def integer_if_supplied(cls, value):
         if value is None:
-            raise ValueError("count must be an integer")
+            raise ValueError("scope value must be an integer")
         return value
 
     @field_validator("reference_asset_id", mode="before")
@@ -65,6 +67,8 @@ def matches_execution_scope(authorization: dict, project_id: str | UUID | None, 
         return False
     scope = ExecutionScope.from_authorization(authorization)
     if scope is None or (scope.count is not None and scope.count != count):
+        return False
+    if scope.duration != request.get("duration") or scope.frame_rate != request.get("frame_rate"):
         return False
     reference = str(scope.reference_asset_id) if scope.reference_asset_id is not None else None
     return request.get("reference_asset_id") == reference
