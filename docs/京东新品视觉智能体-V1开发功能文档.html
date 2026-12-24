@@ -3008,8 +3008,8 @@ tr:last-child td{border-bottom:0}
 
 <h2 id="chapter-17">17. 历史资料</h2>
 <p>早期需求访谈、六份专题报告及交叉评审可在<a href="https://github.com/pledgelee/jd-visual-agent/blob/6652275fda9385f9bd781241315bcb313c9ddec9/docs/archive/README.md">初始化提交的历史资料索引</a>中查阅。执行规则以第 16 节和<a href="adr/README.md">负责人决策记录</a>为准。</p><h2 id="doc-progress">开发进度</h2>
-<p>2026-12-23 核对 GitHub 时，32 张 V1 工单均开放，已登记 41 条依赖。<a href="https://github.com/pledgelee/jd-visual-agent/issues/1">#1 · T-31</a> 和 <a href="https://github.com/pledgelee/jd-visual-agent/issues/2">#2 · T-26</a> 无前置依赖。当前状态以 <a href="https://github.com/pledgelee/jd-visual-agent/issues">GitHub Issues</a> 为准。工单号与 T 编号、直接依赖的对应关系见<a href="engineering/issues.md">工单索引</a>。</p>
-<p>当前本地集成候选包含 M0 的 <a href="#t-31">T-31</a>/<a href="#t-26">T-26</a> 和 M1 的 <a href="#t-02">T-02</a>/<a href="#t-03">T-03</a>。包括 <a href="#t-01">T-01</a> 项目领域在内，还有 28 项工单待按依赖实现。目标主机、正式 MinIO 策略和三色商品首测尚待现场验收。</p>
+<p>2026-12-24 核对 GitHub 时，32 张 V1 工单中，<a href="#t-26">T-26</a>、<a href="#t-02">T-02</a>、<a href="#t-03">T-03</a> 已关闭，<a href="#t-01">T-01</a> 已开工，<a href="#t-31">T-31</a> 继续跟踪现场验收。直接依赖及当前状态见<a href="engineering/issues.md">工单索引</a>和 <a href="https://github.com/pledgelee/jd-visual-agent/issues">GitHub Issues</a>。</p>
+<p>首批代码由 PR #35 合入 <code>main</code> 的 <code>6f103a9</code>，包含 <a href="#t-31">T-31</a>/<a href="#t-26">T-26</a> 运行与事件基础及 <a href="#t-02">T-02</a>/<a href="#t-03">T-03</a> 账号和权限。目标主机、正式 MinIO 策略和三色商品首测尚待现场验收。 <a href="https://github.com/pledgelee/jd-visual-agent/pull/35">集成 PR</a></p>
 <h3>M0 与 M1 候选验证</h3>
 <ul>
 <li><a href="#t-31">T-31</a>/<a href="#t-26">T-26</a> 候选包含数据库迁移、独立 Web/Worker、就绪诊断、内部存储路由、任务恢复围栏和受权限控制的事件查询与导出。</li>
@@ -3023,7 +3023,7 @@ tr:last-child td{border-bottom:0}
 </ul>
 <h3>M0 隔离验收进展</h3>
 <ul>
-<li><strong><a href="#t-31">T-31</a></strong>　迁移 <code>0001</code> 至 <code>0010</code> 在空库和合成旧库通过。隔离进程联调验证 Web 与 Worker 分别重启后的原任务、远程编号、回执审计和产物恢复。协调备份恢复将数据库、两个桶的对象、合成供应商配置和响应缓存还原到新环境，确认任务和产物编号、摘要及私有访问边界。恢复保存沿用原任务，新增供应商调用为零。 <a href="../scripts/testing/README.md#t-31-进程联调">本机联调记录</a> · <a href="../scripts/testing/README.md#t31-backup-restore">协调备份恢复</a></li>
+<li><strong><a href="#t-31">T-31</a></strong>　迁移 <code>0001</code> 至 <code>0012</code> 在空库和合成旧库通过。隔离进程联调验证 Web 与 Worker 分别重启后的原任务、远程编号、回执审计和产物恢复。协调备份恢复确认还原后的任务和产物编号、摘要及私有访问边界。恢复保存沿用原任务，新增供应商调用为零。目标 PostgreSQL 17.12 的只读查询、MinIO 列表与控制台 HTTP 200 已通过，部署及双设备验收仍需受控运维入口。 <a href="../scripts/testing/README.md#t-31-进程联调">本机联调记录</a> · <a href="../scripts/testing/README.md#t31-backup-restore">协调备份恢复</a></li>
 <li><strong><a href="#t-26">T-26</a></strong>　正式任务事件绑定店铺、项目和发起人，派发窗口、回执、额度变化和成员变更可按请求号追查。负责人可查询操作审计和系统错误，并经密码复验导出筛选结果。独立复核在 <code>6e3b941</code> 验证了单条归还审计连续失败及两次自然重试。在故障持续时，正常任务仍可完成，其他拒绝仍可结算。故障解除后，两名替代 Worker 只归还一次，保留原预留额度、操作者、项目和请求号。供应商仅收到正常任务的一次合成调用。取消和恢复的审计链接可打开原任务历史。<a href="#t-27">T-27</a> 负责真实费用及待对账状态，<a href="#t-20">T-20</a> 和 <a href="#t-32">T-32</a> 联调公开包与私有交付边界。 <a href="../frontend/src/events/README.md">事件页验收</a></li>
 <li><strong><a href="#t-02">T-02</a></strong>　初始化、邀请/重置、登录会话、成员处置、负责人移交和页面入口已通过隔离数据库与 Edge HTTPS 验收。<a href="#t-25">T-25</a> 真实待办登记以及通知、审批、交接功能到位后再完成 <a href="#ac-44">AC-44</a> 跨模块场景。</li>
 <li><strong>工作台会话复核</strong>　隔离 Edge 复现了另一位项目成员的输出触发自动预览并延长空闲会话的问题。修复后，主动下载仍更新活动时间，自动预览加载成功且原空闲期限未延长，达到 12 小时后返回登录页。 <a href="../scripts/testing/README.md#t03-workbench-acceptance">工作台验收</a></li>

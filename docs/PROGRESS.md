@@ -1,8 +1,8 @@
 # 京东新品视觉智能体｜开发进度
 
-2026-12-23 核对 GitHub 时，32 张 V1 工单均开放，已登记 41 条依赖。[#1 · T-31](https://github.com/pledgelee/jd-visual-agent/issues/1) 和 [#2 · T-26](https://github.com/pledgelee/jd-visual-agent/issues/2) 无前置依赖。当前状态以 [GitHub Issues](https://github.com/pledgelee/jd-visual-agent/issues) 为准。工单号与 T 编号、直接依赖的对应关系见[工单索引](engineering/issues.md)。
+2026-12-24 核对 GitHub 时，32 张 V1 工单中，T-26、T-02、T-03 已关闭，T-01 已开工，T-31 继续跟踪现场验收。直接依赖及当前状态见[工单索引](engineering/issues.md)和 [GitHub Issues](https://github.com/pledgelee/jd-visual-agent/issues)。
 
-当前本地集成候选包含 M0 的 T-31/T-26 和 M1 的 T-02/T-03。包括 T-01 项目领域在内，还有 28 项工单待按依赖实现。目标主机、正式 MinIO 策略和三色商品首测尚待现场验收。
+首批代码由 PR #35 合入 `main` 的 `6f103a9`，包含 T-31/T-26 运行与事件基础及 T-02/T-03 账号和权限。目标主机、正式 MinIO 策略和三色商品首测尚待现场验收。 [集成 PR](https://github.com/pledgelee/jd-visual-agent/pull/35)
 
 ### M0 与 M1 候选验证
 
@@ -17,7 +17,7 @@
 
 ### M0 隔离验收进展
 
-- **T-31**　迁移 `0001` 至 `0010` 在空库和合成旧库通过。隔离进程联调验证 Web 与 Worker 分别重启后的原任务、远程编号、回执审计和产物恢复。协调备份恢复将数据库、两个桶的对象、合成供应商配置和响应缓存还原到新环境，确认任务和产物编号、摘要及私有访问边界。恢复保存沿用原任务，新增供应商调用为零。 [本机联调记录](../scripts/testing/README.md#t-31-进程联调) · [协调备份恢复](../scripts/testing/README.md#t31-backup-restore)
+- **T-31**　迁移 `0001` 至 `0012` 在空库和合成旧库通过。隔离进程联调验证 Web 与 Worker 分别重启后的原任务、远程编号、回执审计和产物恢复。协调备份恢复确认还原后的任务和产物编号、摘要及私有访问边界。恢复保存沿用原任务，新增供应商调用为零。目标 PostgreSQL 17.12 的只读查询、MinIO 列表与控制台 HTTP 200 已通过，部署及双设备验收仍需受控运维入口。 [本机联调记录](../scripts/testing/README.md#t-31-进程联调) · [协调备份恢复](../scripts/testing/README.md#t31-backup-restore)
 - **T-26**　正式任务事件绑定店铺、项目和发起人，派发窗口、回执、额度变化和成员变更可按请求号追查。负责人可查询操作审计和系统错误，并经密码复验导出筛选结果。独立复核在 `6e3b941` 验证了单条归还审计连续失败及两次自然重试。在故障持续时，正常任务仍可完成，其他拒绝仍可结算。故障解除后，两名替代 Worker 只归还一次，保留原预留额度、操作者、项目和请求号。供应商仅收到正常任务的一次合成调用。取消和恢复的审计链接可打开原任务历史。T-27 负责真实费用及待对账状态，T-20 和 T-32 联调公开包与私有交付边界。 [事件页验收](../frontend/src/events/README.md)
 - **T-02**　初始化、邀请/重置、登录会话、成员处置、负责人移交和页面入口已通过隔离数据库与 Edge HTTPS 验收。T-25 真实待办登记以及通知、审批、交接功能到位后再完成 AC-44 跨模块场景。
 - **工作台会话复核**　隔离 Edge 复现了另一位项目成员的输出触发自动预览并延长空闲会话的问题。修复后，主动下载仍更新活动时间，自动预览加载成功且原空闲期限未延长，达到 12 小时后返回登录页。 [工作台验收](../scripts/testing/README.md#t03-workbench-acceptance)
