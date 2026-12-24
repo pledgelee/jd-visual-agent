@@ -113,6 +113,12 @@ manual_authorized = true
         draft = checked_json(operator.post("/api/projects", headers=operator_headers,
                               json={"name": "运营草稿", "idempotency_key": str(uuid4())}), 201)["project"]
         draft_path = f"/api/projects/{draft['id']}"
+        submitted = checked_json(operator.post(draft_path + "/work-items", headers=operator_headers, json={
+            "kind": "project_review", "target_id": draft["id"], "target_version": 1,
+            "reason": "核对项目资料", "idempotency_key": str(uuid4()),
+        }), 201)
+        checked_json(owner.post(draft_path + "/work-items/" + submitted["work_item_id"] + "/actions",
+                                headers=headers, json={"action": "approve", "idempotency_key": str(uuid4())}))
         checked_json(operator.patch(draft_path, headers=operator_headers,
                                     json={"category": "合成类目", "expected_version": 1}))
         sku = checked_json(operator.post(draft_path + "/skus", headers=operator_headers, json={
@@ -132,14 +138,7 @@ manual_authorized = true
         assert [p["id"] for p in checked_json(owner.get("/api/projects"))["projects"]] == [project["id"]]
         checked_json(owner.delete(draft_path + "/members/" + active["id"], headers=headers))
         assert checked_json(operator.get("/api/me/tasks?view=history"))["total"] == 0
-        target_id = str(uuid4())
-        review = checked_json(operator.post(f"/api/projects/{project['id']}/approvals", headers=operator_headers,
-                                            json={"approval_type": "operator_review", "target_type": "asset",
-                                                  "target_id": target_id, "target_version": 1}), 201)
-        checked_json(owner.post(f"/api/projects/{project['id']}/approvals", headers=headers, json={
-            "approval_type": "owner_adoption", "target_type": "asset", "target_id": target_id,
-            "target_version": 1, "source_approval_id": review["approval"]["id"], "decision": "approved",
-        }), 201)
+        assert not checked_json(owner.get(draft_path))["project"]["reviewed_version"]
         authorization = checked_json(owner.post(f"/api/projects/{project['id']}/authorizations", headers=headers, json={
             "provider_id": "fixture-provider", "model": "fixture-model", "modality": "image",
             "operation": "generate", "size": "1024x1024", "quality": "low", "max_calls": 2,
