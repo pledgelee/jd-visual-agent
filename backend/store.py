@@ -279,68 +279,15 @@ class Store:
                     )
             return changed
 
-    def create_approval(self, *, store_id: str, project_id: str, submitted_by: str,
-                        values: dict, decided_by: str | None = None,
-                        request_id: uuid.UUID | None = None) -> dict:
-        with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
-            self._require_open_project(cursor, project_id)
-            decision = values["decision"]
-            source_id = values.get("source_approval_id")
-            if values["approval_type"] == "owner_adoption":
-                cursor.execute("""
-                    SELECT id, approval_type, decision, target_type, target_id, target_version, adopted_at
-                    FROM approvals
-                    WHERE id=%s AND store_id=%s AND project_id=%s
-                    FOR UPDATE
-                """, (source_id, store_id, project_id))
-                source = cursor.fetchone()
-                if (not source or source["approval_type"] != "operator_review" or source["decision"] != "pending"
-                        or source["adopted_at"] is not None or source["target_type"] != values["target_type"]
-                        or str(source["target_id"]) != str(values["target_id"])
-                        or source["target_version"] != values.get("target_version")):
-                    raise ValueError("source_approval_unavailable_store")
-            cursor.execute("""
-                INSERT INTO approvals(
-                    store_id, project_id, approval_type, target_type, target_id, target_version,
-                    submitted_by, decided_by, source_approval_id, decision, reason, decided_at
-                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,
-                          CASE WHEN %s IS NULL THEN NULL ELSE clock_timestamp() END)
-                RETURNING *
-            """, (store_id, project_id, values["approval_type"], values["target_type"], values["target_id"],
-                  values.get("target_version"), submitted_by, decided_by, values.get("source_approval_id"),
-                  decision, values.get("reason"), decided_by))
-            approval = dict(cursor.fetchone())
-            if values["approval_type"] == "owner_adoption":
-                cursor.execute("""
-                    UPDATE approvals SET adopted_by=%s, adopted_at=clock_timestamp()
-                    WHERE id=%s AND adopted_at IS NULL
-                """, (decided_by, source_id))
-                if cursor.rowcount != 1:
-                    raise ValueError("source_approval_unavailable_store")
-            append_audit_event(
-                connection, EventContext(request_id or uuid.uuid4(), store_id=uuid.UUID(store_id),
-                                         project_id=uuid.UUID(project_id), actor_id=uuid.UUID(submitted_by)),
-                AuditAction.APPROVAL_DECIDED, object_type=ObjectType.APPROVAL,
-                object_id=uuid.UUID(str(approval["id"])),
-            )
-            return approval
-
     def approvals(self, *, store_id: str, project_id: str) -> list[dict]:
         with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute("""
                 SELECT id, project_id, approval_type, target_type, target_id, target_version,
-                       submitted_by, decided_by, decision, reason, created_at, decided_at
+                       submitted_by, decided_by, decision, reason, created_at, decided_at,
+                       work_item_id, target_digest, source_approval_id, adopted_by, adopted_at
                 FROM approvals WHERE store_id=%s AND project_id=%s ORDER BY created_at DESC
             """, (store_id, project_id))
             return [dict(row) for row in cursor.fetchall()]
-
-    def approval(self, *, store_id: str, project_id: str, approval_id: str) -> dict | None:
-        with self.database() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
-            cursor.execute("""
-                SELECT * FROM approvals WHERE store_id=%s AND project_id=%s AND id=%s
-            """, (store_id, project_id, approval_id))
-            row = cursor.fetchone()
-            return dict(row) if row else None
 
     def consume_execution_authorization(self, job_id: str, worker_id: str, *,
                                         prepared_job: dict | None = None) -> tuple[bool, str | None]:

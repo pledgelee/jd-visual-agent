@@ -132,6 +132,9 @@ class Projects:
         project["skus"] = self.db.one("""SELECT coalesce(json_agg(s ORDER BY created_at,id),'[]') AS skus
             FROM project_skus s WHERE project_id=%s""", pid)["skus"]
         project["parameter_drafts"] = self.parameter_drafts(pid)
+        from backend.project_work import WORKFLOWS
+        from backend.work_items import WorkItems
+        project["work_items"] = WorkItems(self, pid).history(WORKFLOWS)
         return project
 
     def parameter_drafts(self, pid):

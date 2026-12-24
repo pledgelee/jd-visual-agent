@@ -199,3 +199,19 @@ $evidence = Join-Path $env:TEMP 'jd-t03-workbench-evidence'
 - 运营从当前项目和正式任务的工作台链接打开项目时间线与任务事件，核对 T-26 返回的对象编号以及项目更新、任务创建、提交、响应和产物保存记录。夹具验证主动下载会续期，定时任务与授权轮询及自动加载的新产物预览保留原空闲截止时间。达到 12 小时后显示登录页。
 
 以上场景在 Edge 159.0.4402.72、PostgreSQL 17.12 和 S3Proxy 4.3.0 的隔离环境通过，运营视口宽 375 像素。此前本机模式也通过了任务列表、参考图上传、编辑和下载的 Edge 冒烟检查。
+
+<a id="t25-approvals"></a>
+
+## T-25 审批、转交与换版
+
+沿用 T-01 的 `$py`、`$fixture`、`@services` 和 `$browser`。运行上面的生产构建、全量应用、启动器、空库及旧库受限角色与工作台验收。另可单独运行以下两项。
+
+```powershell
+& $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m unittest discover -s tests -p test_work_items.py -v
+$evidence = Join-Path $env:TEMP 'jd-t25-approvals'
+& $py -X utf8 -B $fixture @services -- $py -X utf8 -B -m scripts.testing.account_browser_acceptance --browser $browser --projects --evidence $evidence
+```
+
+项目脚本验证 375 像素运营页面、负责人待办链接、旧页 409 差异、新会话取回、拒绝意见、批准后授权列表为空和跨项目 403。截图仅保存在仓库外。验收结果与下游边界见[进度](../../docs/PROGRESS.md)。
+
+迁移前备份数据库和对应版本。集成分支按文件名顺序应用迁移后重跑授权脚本。本工作树独立验证 0013 至 0015，0014 属于并行的 T-06。合并后从共同基线重新建隔离库，避免在已记录 0015 的库中插入更早的历史。异常时停写并恢复匹配的备份与应用版本。写入结果不明时先查看原待办历史，再以同账号、同参数、同幂等键重试。

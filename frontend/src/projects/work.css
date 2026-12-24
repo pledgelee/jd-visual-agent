@@ -1,0 +1,15 @@
+.work-panel { display:grid; gap:1rem; min-width:0; }
+.work-panel h3, .work-card p { margin:0; }
+.work-panel header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.5rem; }
+.work-panel .account-actions { display:flex; flex-wrap:wrap; gap:.6rem; }
+.work-panel input { flex:1 1 13rem; min-width:0; padding:.6rem .75rem; font:inherit; font-size:.92rem;
+  border:1px solid var(--border); border-radius:.38rem; }
+.work-card { display:grid; gap:.65rem; padding:1rem; border:1px solid var(--border);
+  background:white; border-radius:.45rem; margin-top:.5rem; font-size:.94rem; }
+.work-card.selected { border-color:var(--accent); }
+.work-card header span { color:var(--accent); background:#e2eee7; padding:.2rem .5rem; border-radius:.3rem; }
+.work-panel summary { cursor:pointer; color:var(--accent); }
+.work-card details > * + * { margin-top:.5rem; display:block; }
+.work-impact { color:var(--muted); }
+.work-conflict { padding:.8rem 1rem; background:#fff2d9; color:#6f4707; }
+.work-conflict p { margin:0 0 .6rem; }
