@@ -44,14 +44,16 @@ WITH related AS (
     SELECT p.id, p.store_id, p.name, p.category, p.specification, p.stage, p.status, p.version,
            (SELECT count(*) FROM project_skus s WHERE s.project_id=p.id AND s.enabled) AS enabled_sku_count,
            p.created_by, p.owner_id, p.created_at, p.updated_at, p.archived_at, u.display_name AS owner_name,
-           m.user_id IS NOT NULL AS joined, a.pending_count, a.todo_count, a.assignee, a.assignee_id
+           p.brief_version, p.reviewed_version, m.user_id IS NOT NULL AS joined,
+           a.pending_count, a.todo_count, a.assignee, a.assignee_id, a.work_item_id
     FROM projects p JOIN users u ON u.id=p.owner_id
     LEFT JOIN project_members m ON m.project_id=p.id AND m.user_id=%(uid)s AND m.status='active'
     CROSS JOIN LATERAL (
         SELECT count(*) AS pending_count, count(*) FILTER (WHERE t.user_id=%(uid)s) AS todo_count,
                (array_agg(w.display_name ORDER BY (t.user_id=%(uid)s) DESC,t.id))[1] AS assignee,
-               (array_agg(w.id ORDER BY (t.user_id=%(uid)s) DESC,t.id))[1] AS assignee_id
-        FROM account_assignments t JOIN users w ON w.id=t.user_id
+               (array_agg(w.id ORDER BY (t.user_id=%(uid)s) DESC,t.id))[1] AS assignee_id,
+               (array_agg(i.id ORDER BY (t.user_id=%(uid)s) DESC,t.id))[1] AS work_item_id
+        FROM account_assignments t JOIN users w ON w.id=t.user_id LEFT JOIN work_items i ON i.id=t.id
         WHERE t.store_id=p.store_id AND t.project_id=p.id AND t.completed_at IS NULL
     ) a
     WHERE p.store_id=%(store)s AND (%(owner)s OR m.user_id IS NOT NULL)
@@ -106,7 +108,7 @@ class Projects:
                 p["next_action"] = "回看历史"
             else:
                 actions.extend(["project.read", "project.edit"])
-                p["next_action"] = p["blockers"][0]["action"]
+                p["next_action"] = "处理待办" if p.get("work_item_id") else p["blockers"][0]["action"]
             p.update(allowed_actions=actions, denial_reasons=reasons, project_id=p["id"])
         return dict(projects=rows or [], counts=counts, page=page, page_size=page_size,
                     total=counts[view], allowed_actions=["project.create"])
